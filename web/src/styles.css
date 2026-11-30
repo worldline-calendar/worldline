@@ -957,6 +957,10 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
   font-size: 10.5px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 .tg-now-label { color: var(--accent); font-weight: 600; }
+/* a trip in view: its city's hour under each of yours, same column (lib/flights.ts) */
+.tg-hour.two { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
+.tg-hour-trip, .tg-zones .trip-zone { font-size: 9.5px; color: color-mix(in srgb, #3aa0ff 75%, var(--text-2)); }
+.tg-zones .trip-zone { display: block; }
 .tg-snap { position: absolute; top: 0; width: 1px; height: 1px; scroll-snap-align: start; pointer-events: none; }
 .tg-col { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--line); }
 .tg-col.weekend { background: var(--weekend); }

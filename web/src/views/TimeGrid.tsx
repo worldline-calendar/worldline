@@ -80,24 +80,12 @@ export function TimeGrid({ days }: { days: number }) {
   }, [flights, homeZone, visible.start, visible.end, zone]);
   const homeOn = useStore((s) => s.showHomeHours) && zone !== homeZone;
   const secondZone = homeOn ? homeZone : tripZone;
-  const showHome = !!secondZone;
   const HOME_W = 40;
-  // The second clock comes and goes only once scrolling has stopped: a column that appeared mid-swipe changed every
-  // day's width under the trackpad's momentum, and the view lurched (sometimes months).
-  const lastScrollAt = useRef(0);
-  const [gutterHome, setGutterHome] = useState(showHome);
-  useEffect(() => {
-    if (gutterHome === showHome) return;
-    let t = 0;
-    const settle = () => {
-      const wait = 180 - (performance.now() - lastScrollAt.current);
-      if (wait > 0) t = window.setTimeout(settle, wait);
-      else setGutterHome(showHome);
-    };
-    settle();
-    return () => clearTimeout(t);
-  }, [showHome, gutterHome]);
-  const gutterW = (width && width < 600 ? 46 : 58) + (gutterHome ? HOME_W : 0);
+  // Home hours (a setting, for while you're away) get a column of their own. A trip's hours don't: they sit under
+  // each hour in the same column, so the grid never changes width as a trip scrolls in or out (a column that came and
+  // went changed every day's width mid-swipe, and the view froze and jumped).
+  const gutterW = (width && width < 600 ? 46 : 58) + (homeOn ? HOME_W : 0);
+  const tripLine = !homeOn ? tripZone : undefined;
   const colW = width ? (width - gutterW) / days : 0;
   const hideWeekends = useStore((s) => s.settings.hideWeekends) && days > 1;
   S = hideWeekends ? weekdaysOnly(D.TOTAL_DAYS, D.weekStart()) : allDays(D.TOTAL_DAYS);
@@ -259,7 +247,6 @@ export function TimeGrid({ days }: { days: number }) {
   };
 
   const onScroll = () => {
-    lastScrollAt.current = performance.now();
     if (raf.current) return;
     raf.current = requestAnimationFrame(() => {
       raf.current = 0;
@@ -575,13 +562,12 @@ export function TimeGrid({ days }: { days: number }) {
         <div className="tg-header" style={{ height: headH }}>
           <div className="tg-corner" style={{ width: gutterW, height: headH }}>
             <span className="tg-zones" style={{ top: DAY_HEAD_H - 17 }} title={`Times shown in ${zone}`}>
-              {gutterHome && !showHome && <span className="home" style={{ width: HOME_W }} />}
-              {gutterHome && showHome && (
+              {homeOn && (
                 <span className={cls('home', !homeOn && 'trip')} style={{ width: HOME_W }} title={homeOn ? `Home: ${homeZone}` : `${zoneCity(secondZone!)} time (your trip)`}>
                   {homeOn || zoneCity(secondZone!).length > 7 ? zoneAbbr(secondZone!) : zoneCity(secondZone!)}
                 </span>
               )}
-              <span>{zoneAbbr(zone)}</span>
+              <span>{zoneAbbr(zone)}{tripLine && <span className="trip-zone" title={`${zoneCity(tripLine)} time (your trip)`}>{zoneCity(tripLine).length > 7 ? zoneAbbr(tripLine) : zoneCity(tripLine)}</span>}</span>
             </span>
             {ribbonH > 0 && <span className="tg-allday-label" style={{ top: DAY_HEAD_H + 5 }}>due</span>}
             {hiddenRibbons > 0 && (
@@ -697,8 +683,7 @@ export function TimeGrid({ days }: { days: number }) {
           onContextMenu={(e) => dragRef.current && e.preventDefault()}
         >
           <div className="tg-gutter" style={{ width: gutterW }}>
-            {gutterHome && !showHome && <div className="tg-gutter-home" style={{ width: HOME_W }} />}
-            {gutterHome && showHome && (
+            {homeOn && (
               <div className={cls('tg-gutter-home', !homeOn && 'trip')} style={{ width: HOME_W }} title={`${zoneCity(secondZone!)} time`}>
                 {Array.from({ length: 23 }, (_, k) => k + 1).map((h) => {
                   const w = wallClock(atMinutes(first, h * 60), secondZone);
@@ -715,7 +700,10 @@ export function TimeGrid({ days }: { days: number }) {
             )}
             {Array.from({ length: 23 }, (_, k) => k + 1).map((h) =>
               todayIdx >= first && todayIdx < first + days && Math.abs(nowMin - h * 60) < 15 ? null : (
-                <span key={h} className="tg-hour" style={{ top: h * hourH }}>{fmtHour(h)}</span>
+                <span key={h} className={cls('tg-hour', tripLine && 'two')} style={{ top: h * hourH }}>
+                  {fmtHour(h)}
+                  {tripLine && (() => { const w = wallClock(atMinutes(first, h * 60), tripLine); return <span className="tg-hour-trip">{w.h % 12 || 12}{w.min ? `:${String(w.min).padStart(2, '0')}` : ''}{w.h < 12 ? 'a' : 'p'}</span>; })()}
+                </span>
               ),
             )}
             {todayIdx >= first && todayIdx < first + days && (
