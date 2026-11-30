@@ -1,4 +1,5 @@
 import type { FlightInfo } from '../lib/flights';
+import type { TravelMode } from '../lib/travel';
 export type ViewMode = 'day' | '3day' | 'week' | 'month';
 
 export interface CalendarSource {
@@ -52,6 +53,8 @@ export interface CalEvent {
   ext?: { id: string; occ: number; recurring?: boolean };
   /** A flight (lib/flights.ts): its airports and their zones; start and end are the real departure and landing. */
   flight?: FlightInfo;
+  /** Other travel (lib/travel.ts): a train, bus or ferry ride, a hotel's check-in or check-out, a rental car's pick-up or return. */
+  travel?: TravelMode;
   travelMin?: number; // time to get there: drawn before it, and its alert counts from when you should leave
 }
 

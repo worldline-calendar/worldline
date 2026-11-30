@@ -191,4 +191,51 @@ Ticket CA$27.38`, new Date(2026, 4, 16));
     expect(r.map((p) => p.parsed.title)).toEqual(['Train to Brno']);
     expect(at(r[0])).toEqual(['2026-05-17T09:58', '2026-05-17T13:02']);
   });
+  it('a hotel booking: check in and check out, on the hotel’s clock', () => {
+    const r = ticked(`Booking confirmation
+Thanks, Alex! Your stay is confirmed.
+Hotel Seaview
+120 Mason St, San Francisco, CA
+Check-in: Monday, December 7, 2026 (from 3:00 PM)
+Check-out: Friday, December 11, 2026 (until 11:00 AM)
+1 room, 4 nights · Total USD 812.00
+Free cancellation until December 5, 2026`, new Date(2026, 10, 30));
+    expect(r.map((p) => [p.parsed.title, p.travel])).toEqual([['Check in · Hotel Seaview', 'check-in'], ['Check out · Hotel Seaview', 'check-out']]);
+    expect(r.map((p) => new Date(p.parsed.start).toLocaleString('sv', { timeZone: 'America/Los_Angeles' }).slice(0, 16))).toEqual(['2026-12-07 15:00', '2026-12-11 11:00']);
+  });
+  it('a hotel with no times printed: in at 3 PM, out at 11 AM', () => {
+    const r = ticked(`Your reservation at Maple Inn
+Check-in
+Sat, Jan 9, 2027
+Check-out
+Mon, Jan 11, 2027
+Confirmation number 55555`, new Date(2026, 10, 30));
+    expect(r.map((p) => p.travel)).toEqual(['check-in', 'check-out']);
+    expect(r.map((p) => new Date(p.parsed.start).getHours())).toEqual([15, 11]);
+  });
+  it('a rental car: a pick-up and a return mark, nothing else ticked', () => {
+    const r = ticked(`Your Budget reservation is confirmed
+Pick-up: Mon, Dec 7, 2026 at 11:00 AM
+San Francisco Intl Airport (SFO)
+Return: Fri, Dec 11, 2026 at 9:30 AM
+San Francisco Intl Airport (SFO)
+Estimated total: USD 240.10`, new Date(2026, 10, 30));
+    expect(r.map((p) => [p.parsed.title, p.travel])).toEqual([['Pick up car · Budget', 'car-pickup'], ['Return car · Budget', 'car-return']]);
+    expect(r.map((p) => new Date(p.parsed.start).toLocaleString('sv', { timeZone: 'America/Los_Angeles' }).slice(11, 16))).toEqual(['11:00', '09:30']);
+  });
+  it('a ferry ticket is a ferry', () => {
+    const r = ticked(`Ferry booking
+Thu, Dec 10, 2026
+12:30 PM Vancouver Horseshoe Bay
+1h 40 BC Ferries
+02:10 PM Nanaimo Departure Bay`, new Date(2026, 10, 30));
+    expect(r.map((p) => [p.parsed.title, p.travel])).toEqual([['Ferry to Nanaimo Departure Bay', 'ferry']]);
+  });
+  it('an airline email saying "check-in opens" is not a hotel', () => {
+    const r = ticked(`Air Canada
+Online check-in opens 24 hours before your flight.
+AC 743 Toronto (YYZ) 08:00 → San Francisco (SFO) 10:25 Mon Dec 7, 2026
+Check-out our partner offers`, new Date(2026, 10, 30));
+    expect(r.every((p) => !p.travel)).toBe(true);
+  });
 });

@@ -1,3 +1,4 @@
+import type { TravelMode } from './travel';
 // Calendars on the Mac (iCloud, Google, Exchange… via the Calendar app), kept in step with Worldline both ways. Pure:
 // given what the Mac has, what Worldline has, and what each event looked like the last time the two agreed (`known`),
 // decide what to change where. data/macCalendars.ts fetches, applies and pushes.
@@ -81,9 +82,11 @@ export function fromMac(m: MacEvent): CalEvent {
     ext: { id: m.ext, occ, ...(m.recurring ? { recurring: true } : {}) },
   };
   if (m.location) ev.location = m.location;
-  const { notes, flight } = readFlightLine(m.notes ?? '');
+  const r1 = readFlightLine(m.notes ?? '');
+  const { notes, travel } = readTravelLine(r1.notes);
   if (notes) ev.notes = notes;
-  if (flight) ev.flight = flight;
+  if (r1.flight) ev.flight = r1.flight;
+  if (travel) ev.travel = travel;
   if (m.url) ev.url = m.url;
   return m.all_day ? encodeEvent(ev) : ev;
 }
@@ -99,7 +102,7 @@ export function toSave(e: CalEvent, macCalendar: string, decode: (e: CalEvent) =
   const s: MacSave = { calendar: macCalendar, title: d.title || 'New Event', start: d.start, end: d.end, all_day: !!d.allDay };
   if (e.ext) Object.assign(s, { ext: e.ext.id, occ: e.ext.occ });
   if (d.location) s.location = d.location;
-  if (d.notes || d.flight) s.notes = [d.notes, d.flight && flightLine(d.flight)].filter(Boolean).join('\n\n');
+  if (d.notes || d.flight || d.travel) s.notes = [d.notes, d.travel && travelLine(d.travel), d.flight && flightLine(d.flight)].filter(Boolean).join('\n\n');
   if (d.url) s.url = d.url;
   if (d.recurrence) s.rule = { freq: d.recurrence.freq, interval: d.recurrence.interval, by_day: d.recurrence.byDay ?? [], ...(d.recurrence.until ? { until: d.recurrence.until } : {}), ...(d.recurrence.nth ? { nth: d.recurrence.nth } : {}), ...(d.recurrence.nths?.length ? { nths: d.recurrence.nths } : {}), ...(d.recurrence.byMonthDay?.length ? { by_month_day: d.recurrence.byMonthDay } : {}) };
   return s;
@@ -217,4 +220,12 @@ export function readFlightLine(notes: string): { notes: string; flight?: FlightI
     notes: notes.slice(0, m.index).trimEnd(),
     flight: { ...(m[1] ? { no: m[1] } : {}), from: from.code, to: to.code, fromZone: from.zone, toZone: to.zone },
   };
+}
+
+// ---- other travel the same way: "Worldline: train" as the notes' last line (read back, and taken out, on return)
+const TRAVEL_LINE = /(?:^|\n\n?)Worldline: (train|bus|ferry|car-pickup|car-return|check-in|check-out)\s*$/;
+export const travelLine = (m: TravelMode) => `Worldline: ${m}`;
+export function readTravelLine(notes: string): { notes: string; travel?: TravelMode } {
+  const m = TRAVEL_LINE.exec(notes);
+  return m ? { notes: notes.slice(0, m.index).trimEnd(), travel: m[1] as TravelMode } : { notes };
 }

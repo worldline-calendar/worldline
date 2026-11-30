@@ -1,4 +1,5 @@
 // Details / edit card for the selected event. Edits save as you type — no Save button.
+import { TravelIcon } from './TravelIcon';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { addDays, format, startOfDay } from 'date-fns';
 import { isLocked, newEventCalendarId, readOnly, useStore } from '../data/store';
@@ -345,7 +346,7 @@ export function EventPanel() {
         const sameDay = wallClock(ev.start).d === w.d;
         return (
           <div className="ptz">
-            ✈ Times shown in {zoneCity(zone)} time ({zoneAbbr(zone)}) · {t}
+            <TravelIcon kind="flight" size={11} /> Times shown in {zoneCity(zone)} time ({zoneAbbr(zone)}) · {t}
             {sameDay ? '' : ` (${w.d > wallClock(ev.start).d ? 'next day' : 'previous day'})`} in {zoneCity(homeZone)}
           </div>
         );

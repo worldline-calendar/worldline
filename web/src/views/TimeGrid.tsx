@@ -16,6 +16,7 @@ import { FLIGHT_COLOR, FLIGHT_LEAD, flightLength, flightTimes, tripsOf } from '.
 import { airport } from '../lib/airports';
 import { asButton } from '../lib/a11y';
 import { localZone, wallClock, zoneAbbr, zoneCity } from '../lib/zone';
+import { iconOf, TRAVEL_COLOR, TravelIcon } from '../components/TravelIcon';
 import { URGENCY_COLOR, countdown, runwayStart, urgency } from '../lib/deadlines';
 import { taskAsEvent } from '../lib/tasks';
 import { registerDropTarget } from '../components/BlockDrag';
@@ -598,7 +599,7 @@ export function TimeGrid({ days }: { days: number }) {
             const row = rowOf(lane);
             if (row >= MAX_RIBBONS) return null;
             const color = ev.flight ? FLIGHT_COLOR : URGENCY_COLOR[urgency(ev, now)];
-            const mark = ev.flight ? '✈' : '⚑';
+            const mark = ev.flight ? <TravelIcon kind="flight" size={10} /> : '⚑';
             const fullW = (due - run + 1) * colW; // the whole runway, so the colour ramp lines up when clipped
             return (
               <div
@@ -664,7 +665,7 @@ export function TimeGrid({ days }: { days: number }) {
                 onClick={() => useStore.getState().toggleSelect(ev.id)}
               >
                 {ev.start < dayStart(a) && <span className="ad-arrow">‹</span>}
-                <span className="ad-title">{ev.title || 'New Event'}</span>
+                <span className="ad-title">{ev.id.endsWith(TRIP) && <><TravelIcon kind="flight" size={10} /> </>}{ev.title || 'New Event'}</span>
                 {Math.round((ev.end - ev.start) / 86_400_000) > 1 && (
                   <span className="ad-len">{Math.round((ev.end - ev.start) / 86_400_000)} days</span>
                 )}
@@ -757,7 +758,7 @@ export function TimeGrid({ days }: { days: number }) {
                     } as CSSProperties}
                   >
                     <div className="ev-title">
-                      {ev.flight && <span className="ev-plane">✈ </span>}
+                      {(ev.flight || ev.travel) && <span className="ev-plane" style={{ color: TRAVEL_COLOR[ev.flight ? 'flight' : iconOf(ev.travel!)] }}><TravelIcon kind={ev.flight ? 'flight' : iconOf(ev.travel!)} size={11} /> </span>}
                       {ev.title || 'New Event'}
                       {ev.seriesId && <span className="ev-repeat" title="Repeats">↻</span>}
                       {short && <span className="ev-time-inline">{ev.flight ? flightTimes(ev, ev.flight) : fmtTime(ev.start)}</span>}

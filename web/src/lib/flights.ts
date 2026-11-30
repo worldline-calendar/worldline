@@ -25,13 +25,13 @@ const MAX_TRIP_DAYS = 120; // a stay longer than this isn't a trip (you moved)
 const DAY = 86_400_000;
 
 // ---------------------------------------------------------------- reading what's typed
-const TIME = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|a|p)(?![a-z])|\b([01]?\d|2[0-3]):([0-5]\d)\b/gi;
+export const TIME = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|a|p)(?![a-z])|\b([01]?\d|2[0-3]):([0-5]\d)\b/gi;
 const SEP = /^\s*(?:→|->|–|—|-|>|to|›|»)\s*$/i;
 const FLIGHT_NO = /\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b/i;
 
 interface Tok { text: string; start: number; end: number }
 const tokens = (s: string, re: RegExp): Tok[] => [...s.matchAll(re)].map((m) => ({ text: m[0], start: m.index!, end: m.index! + m[0].length }));
-const minutesOf = (t: string) => {
+export const minutesOf = (t: string) => {
   const m = new RegExp(TIME.source, 'i').exec(t)!;
   if (m[4] !== undefined) return Number(m[4]) * 60 + Number(m[5]);
   let h = Number(m[1]) % 12;
@@ -177,7 +177,7 @@ const DATE_RES: [RegExp, (m: RegExpExecArray) => [number | undefined, number, nu
 ];
 /** The first date written in `s` ("Sat 12 Dec 2026", "December 12, 2026", "2026-12-12"); a missing year is the next
  *  time that date comes round. */
-function dateIn(s: string, now: Date): [number, number, number] | null {
+export function dateIn(s: string, now: Date): [number, number, number] | null {
   let best: { at: number; ymd: [number | undefined, number, number] } | null = null;
   for (const [re, read] of DATE_RES) {
     const m = re.exec(s);
@@ -294,8 +294,8 @@ export function parseItinerary(text: string, now = new Date()): FlightPlan[] {
 }
 
 // ---------------------------------------------------------------- a train or bus ticket
-export interface RidePlan { title: string; start: number; end: number; zone?: string; from: string; to: string }
-const RIDE_WORDS = /(?<![\p{L}])(?:train|rail|railway|bahn|sncf|trenitalia|renfe|amtrak|via rail|eurostar|české dráhy|ceske drahy|öbb|obb|sbb|ns international|omio|trainline|flixbus|bus|coach|megabus|greyhound|platform|carriage|coach \d)(?![\p{L}])/iu;
+export interface RidePlan { title: string; start: number; end: number; zone?: string; from: string; to: string; mode: 'train' | 'bus' | 'ferry' }
+const RIDE_WORDS = /(?<![\p{L}])(?:train|rail|railway|bahn|sncf|trenitalia|renfe|amtrak|via rail|eurostar|české dráhy|ceske drahy|öbb|obb|sbb|ns international|omio|trainline|flixbus|bus|coach|megabus|greyhound|platform|carriage|coach \d|ferry|ferries|boat|bc ferries|stena line|p&o|dfds|brittany ferries|water taxi|catamaran)(?![\p{L}])/iu;
 /** Each ride in a train or bus ticket: a departure time and station on one line ("11:58 AM Prague hlavní nádraží"),
  *  the arrival time and station a few lines on ("03:02 PM Brno hlavní nádraží"), on the date written before them. Both
  *  times are on the stations' own clock: the zone of the departure city (when it has an airport this app knows),
@@ -325,11 +325,13 @@ export function parseRides(text: string, now = new Date()): RidePlan[] {
     const start = at(a[1]);
     let end = at(b[1]);
     for (let k = 1; end <= start && k <= 2; k++) end = at(b[1], k);
-    const kind = /\b(?:flixbus|bus|coach|megabus|greyhound)\b/i.test(text) && !/\b(?:train|rail)\b/i.test(text) ? 'Bus' : 'Train';
+    const mode = /\b(?:ferry|ferries|boat|catamaran|water taxi)\b/i.test(text) && !/\b(?:train|rail)\b/i.test(text) ? 'ferry' as const
+      : /\b(?:flixbus|bus|coach|megabus|greyhound)\b/i.test(text) && !/\b(?:train|rail)\b/i.test(text) ? 'bus' as const : 'train' as const;
+    const kind = mode === 'ferry' ? 'Ferry' : mode === 'bus' ? 'Bus' : 'Train';
     const key = `${start}|${from}`;
     if (end <= start || seen.has(key)) continue;
     seen.add(key);
-    out.push({ title: `${kind} to ${place(to)}`, start, end, zone, from: place(from), to: place(to) });
+    out.push({ title: `${kind} to ${place(to)}`, start, end, zone, from: place(from), to: place(to), mode });
     i += 1 + j;
   }
   return out;

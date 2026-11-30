@@ -120,6 +120,9 @@ export function PhoneTopBar() {
         </button>
         <span className="ptb-gap" />
         {away && <ZonePill />}
+        <button className="ptb-drop" onClick={() => useStore.getState().openDrop()} aria-label="Drop or paste a document" title="Find the events in an email, PDF or booking">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 11v2.5h11V11" /></svg>
+        </button>
         <ViewMenu />
         <button className="ptb-today" onClick={() => { goToday(); setPhoneMonth(false); }} aria-label="Today" title="Today">
           {format(new Date(), 'd')}

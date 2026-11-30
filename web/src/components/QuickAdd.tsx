@@ -2,6 +2,7 @@
 // A sentence either creates an event ("lunch with Sam tomorrow 12:30", "Alex 1:1 every friday at 3")
 // or changes existing ones ("skip plasma meeting this week", "cancel all recurring Alex meetings").
 // Suggestions are only ever offered: nothing is filled in unless you pick one (↓ then Enter).
+import { TravelIcon } from './TravelIcon';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { format, isSameDay, isSameYear } from 'date-fns';
 import { newEventCalendarId, useStore } from '../data/store';
@@ -409,7 +410,7 @@ export function QuickAdd() {
           <div className="qa-preview k-flight" role="button" tabIndex={-1} onClick={() => addItinerary()} style={{ '--c': FLIGHT_COLOR } as CSSProperties}>
             <span className="qa-bar" />
             <span className="qa-body">
-              <span className="qa-title">✈ {itinerary.length} flights found</span>
+              <span className="qa-title"><TravelIcon kind="flight" size={12} /> {itinerary.length} flights found</span>
               {itinerary.map((f) => (
                 <span key={f.start} className="qa-when">
                   {format(f.start, 'EEE MMM d')} · <b>{f.flight.no}</b> · {flightTimes(f, f.flight)}
@@ -422,7 +423,7 @@ export function QuickAdd() {
           <div className="qa-preview k-flight" role="button" tabIndex={-1} onClick={() => addFlight()} style={{ '--c': FLIGHT_COLOR } as CSSProperties}>
             <span className="qa-bar" />
             <span className="qa-body">
-              <span className="qa-title">✈ {flightPlan.title}</span>
+              <span className="qa-title"><TravelIcon kind="flight" size={12} /> {flightPlan.title}</span>
               <span className="qa-when">
                 {format(flightPlan.start, 'EEE MMM d')} · <b>{flightTimes(flightPlan, flightPlan.flight)}</b>
               </span>

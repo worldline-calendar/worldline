@@ -14,6 +14,8 @@ import { defaultLeadDays } from '../lib/deadlines';
 import { zoneCity } from '../lib/zone';
 import { cls } from '../lib/format';
 import { Portal } from './Portal';
+import { iconOf, TRAVEL_COLOR, TRAVEL_NAME, TravelIcon } from './TravelIcon';
+import { travelAlert } from '../lib/travel';
 
 const hostLabel = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'link'; } };
 interface Row extends Proposal { on: boolean; key: string; alts: { label: string; p: Proposal['parsed']; kind?: ExtractKind }[] }
@@ -146,6 +148,7 @@ export function DropExtract() {
         const p = r.parsed;
         if (r.kind === 'task') st.addTask({ title: p.title, ...(p.hasDay ? { due: startOfDay(p.start).getTime() } : {}) });
         else if (r.kind === 'deadline') st.createEvent({ calendarId: '', title: p.title, start: p.start, end: p.start, allDay: false, kind: 'deadline', leadDays: defaultLeadDays(), ...(p.location ? { location: p.location } : {}), ...(r.url ? { url: r.url } : {}), ...(r.notes ? { notes: r.notes } : {}) });
+        else if (r.travel) { const a = travelAlert(r.travel); st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: false, travel: r.travel, ...(a !== undefined ? { alert: a } : {}), ...(p.timeZone ? { timeZone: p.timeZone } : {}), ...(p.location ? { location: p.location } : {}), ...(r.notes ? { notes: r.notes } : {}) }); }
         else if (r.flight) st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: false, flight: r.flight, ...(r.notes ? { notes: r.notes } : {}) });
         else st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: p.allDay, ...(p.location ? { location: p.location } : {}), ...(p.recurrence ? { recurrence: p.recurrence } : {}), ...(p.timeZone ? { timeZone: p.timeZone } : {}), ...(r.url ? { url: r.url } : {}), ...(r.notes ? { notes: r.notes } : {}) });
       }
@@ -207,7 +210,9 @@ export function DropExtract() {
                     <input type="checkbox" checked={r.on} onChange={(e) => patch(i, { on: e.target.checked })} aria-label={`Add ${r.parsed.title}`} />
                     <div className="dx-item-body">
                       <div className="dx-row1">
-                        <button className={cls('dx-kind', `k-${r.kind}`)} title="Change what it is" onClick={() => patch(i, { kind: r.kind === 'event' ? 'deadline' : r.kind === 'deadline' ? 'task' : 'event' })}>{KIND_LABEL[r.kind]}</button>
+                        {(r.flight || r.travel) ? (() => { const k = r.flight ? 'flight' as const : iconOf(r.travel!); return (
+                          <span className="dx-kind dx-travel" style={{ '--c': TRAVEL_COLOR[k] } as CSSProperties}><TravelIcon kind={k} size={11} /> {TRAVEL_NAME[k]}</span>
+                        ); })() : <button className={cls('dx-kind', `k-${r.kind}`)} title="Change what it is" onClick={() => patch(i, { kind: r.kind === 'event' ? 'deadline' : r.kind === 'deadline' ? 'task' : 'event' })}>{KIND_LABEL[r.kind]}</button>}
                         <input className="dx-title" value={r.parsed.title} onChange={(e) => patch(i, { parsed: { ...r.parsed, title: e.target.value } })} aria-label="Title" />
                       </div>
                       <div className="dx-when">

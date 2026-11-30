@@ -68,7 +68,7 @@ export function upcomingAlerts(events: CalEvent[], calendars: CalendarSource[], 
         out.push({
           key: `${ev.id}|${ev.start}|${m}`,
           at,
-          title: `✈ ${ev.title}`,
+          title: `Flight: ${ev.title}`,
           body: [m >= 2880 ? `${format(ev.start, 'EEEE MMM d')}` : m >= 1440 ? 'Tomorrow · check-in is open' : 'Leave for the airport', flightTimes(ev, ev.flight)].join(' · '),
           eventId: ev.id,
         });

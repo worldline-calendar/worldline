@@ -1,3 +1,4 @@
+import { TRAVEL_MODES } from '../lib/travel';
 // Records that come from outside this app's own actions — a saved file at load, a backup, another device through
 // sync — are checked here before the app uses them. Anything the views rely on is repaired (a missing list becomes
 // empty, a broken repeat rule is dropped); a record that can't be repaired is left out. A malformed record must never
@@ -55,7 +56,8 @@ export function cleanEvent(e: unknown): CalEvent | null {
     (e.url === undefined || webUrl(e.url) === e.url) &&
     TEXT.every((k) => e[k] === undefined || str(e[k])) && NUMS.every((k) => e[k] === undefined || num(e[k])) &&
     (e.kind === undefined || e.kind === 'deadline' || e.kind === 'task') &&
-    (e.flight === undefined || okFlight(e.flight));
+    (e.flight === undefined || okFlight(e.flight)) &&
+    (e.travel === undefined || (TRAVEL_MODES as readonly unknown[]).includes(e.travel));
   if (fine) return e as unknown as CalEvent; // (the usual case: nothing to repair)
   const out = { ...e } as Record<string, unknown>;
   out.title = str(out.title) ? out.title : out.title == null ? '' : String(out.title);
@@ -67,6 +69,7 @@ export function cleanEvent(e: unknown): CalEvent | null {
   for (const k of NUMS) if (out[k] !== undefined && !num(out[k])) out[k] = undefined;
   if (out.kind !== undefined && out.kind !== 'deadline' && out.kind !== 'task') out.kind = undefined;
   if (out.flight !== undefined && !okFlight(out.flight)) out.flight = undefined;
+  if (out.travel !== undefined && !(TRAVEL_MODES as readonly unknown[]).includes(out.travel)) out.travel = undefined;
   if (out.recurrence !== undefined) out.recurrence = cleanRecurrence(out.recurrence);
   if (out.exdates !== undefined) out.exdates = nums(out.exdates);
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];

@@ -1,5 +1,6 @@
 // Which time zone the calendar is drawn in, shown in the toolbar while you're away from home (amber, with ✈).
 // At home the time grid's corner already names the zone, so the toolbar leaves it out.
+import { TravelIcon } from './TravelIcon';
 import { useEffect, useRef, useState } from 'react';
 import { TimeZonePicker } from './TimeZonePicker';
 import { useStore } from '../data/store';
@@ -40,7 +41,7 @@ export function ZonePill() {
         onClick={() => setOpen(!open)}
         title={`Times are shown in ${zone} (${here.abbr})`}
       >
-        {away && <span className="zone-plane">✈</span>}
+        {away && <span className="zone-plane"><TravelIcon kind="flight" size={11} /></span>}
         <span className="zone-city">{here.city}</span>
         <span className="zone-abbr">{here.abbr}</span>
       </button>
@@ -54,7 +55,7 @@ export function ZonePill() {
 
           {away ? (
             <div className="zone-away">
-              ✈ You’re away from home. {here.city} is {diffText(here.off - there.off)} {there.city} ({there.abbr}).
+              <TravelIcon kind="flight" size={11} /> You’re away from home. {here.city} is {diffText(here.off - there.off)} {there.city} ({there.abbr}).
             </div>
           ) : (
             <div className="zone-note">You’re in your home time zone.</div>
