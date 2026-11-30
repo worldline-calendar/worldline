@@ -82,10 +82,22 @@ export function TimeGrid({ days }: { days: number }) {
   const secondZone = homeOn ? homeZone : tripZone;
   const showHome = !!secondZone;
   const HOME_W = 40;
-  // (its room is kept while any trip is booked, not only while one is in view: a column that came and went mid-scroll
-  // changed every day's width under the trackpad's momentum, and the view lurched, sometimes months)
-  const anyTrip = useMemo(() => tripsOf(flights, homeZone || localZone()).some((x) => !x.open && x.zone !== zone), [flights, homeZone, zone]);
-  const gutterW = (width && width < 600 ? 46 : 58) + (showHome || anyTrip ? HOME_W : 0);
+  // The second clock comes and goes only once scrolling has stopped: a column that appeared mid-swipe changed every
+  // day's width under the trackpad's momentum, and the view lurched (sometimes months).
+  const lastScrollAt = useRef(0);
+  const [gutterHome, setGutterHome] = useState(showHome);
+  useEffect(() => {
+    if (gutterHome === showHome) return;
+    let t = 0;
+    const settle = () => {
+      const wait = 180 - (performance.now() - lastScrollAt.current);
+      if (wait > 0) t = window.setTimeout(settle, wait);
+      else setGutterHome(showHome);
+    };
+    settle();
+    return () => clearTimeout(t);
+  }, [showHome, gutterHome]);
+  const gutterW = (width && width < 600 ? 46 : 58) + (gutterHome ? HOME_W : 0);
   const colW = width ? (width - gutterW) / days : 0;
   const hideWeekends = useStore((s) => s.settings.hideWeekends) && days > 1;
   S = hideWeekends ? weekdaysOnly(D.TOTAL_DAYS, D.weekStart()) : allDays(D.TOTAL_DAYS);
@@ -247,6 +259,7 @@ export function TimeGrid({ days }: { days: number }) {
   };
 
   const onScroll = () => {
+    lastScrollAt.current = performance.now();
     if (raf.current) return;
     raf.current = requestAnimationFrame(() => {
       raf.current = 0;
@@ -562,8 +575,8 @@ export function TimeGrid({ days }: { days: number }) {
         <div className="tg-header" style={{ height: headH }}>
           <div className="tg-corner" style={{ width: gutterW, height: headH }}>
             <span className="tg-zones" style={{ top: DAY_HEAD_H - 17 }} title={`Times shown in ${zone}`}>
-              {!showHome && anyTrip && <span className="home" style={{ width: HOME_W }} />}
-              {showHome && (
+              {gutterHome && !showHome && <span className="home" style={{ width: HOME_W }} />}
+              {gutterHome && showHome && (
                 <span className={cls('home', !homeOn && 'trip')} style={{ width: HOME_W }} title={homeOn ? `Home: ${homeZone}` : `${zoneCity(secondZone!)} time (your trip)`}>
                   {homeOn || zoneCity(secondZone!).length > 7 ? zoneAbbr(secondZone!) : zoneCity(secondZone!)}
                 </span>
@@ -684,8 +697,8 @@ export function TimeGrid({ days }: { days: number }) {
           onContextMenu={(e) => dragRef.current && e.preventDefault()}
         >
           <div className="tg-gutter" style={{ width: gutterW }}>
-            {!showHome && anyTrip && <div className="tg-gutter-home" style={{ width: HOME_W }} />}
-            {showHome && (
+            {gutterHome && !showHome && <div className="tg-gutter-home" style={{ width: HOME_W }} />}
+            {gutterHome && showHome && (
               <div className={cls('tg-gutter-home', !homeOn && 'trip')} style={{ width: HOME_W }} title={`${zoneCity(secondZone!)} time`}>
                 {Array.from({ length: 23 }, (_, k) => k + 1).map((h) => {
                   const w = wallClock(atMinutes(first, h * 60), secondZone);

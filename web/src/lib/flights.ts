@@ -17,7 +17,7 @@ export interface FlightInfo {
   toZone: string;
 }
 
-export const FLIGHT_LEAD = 3; // days of countdown in the deadline band
+export const FLIGHT_LEAD = 1; // days of countdown in the deadline band
 /** Reminders, minutes before departure: 3 days (pack, documents), a day (check-in opens), 3 hours (leave for the airport). */
 export const FLIGHT_ALERTS = [3 * 1440, 1440, 180];
 export const FLIGHT_COLOR = '#3aa0ff';
