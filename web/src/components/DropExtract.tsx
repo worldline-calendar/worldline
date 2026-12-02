@@ -57,9 +57,11 @@ export function DropExtract() {
     const overW = (e: DragEvent) => { if (files(e)) e.preventDefault(); };
     const dropW = (e: DragEvent) => {
       if (!files(e)) return;
+      const handled = e.defaultPrevented; // (dropped on the open panel's own box: it's reading it already)
       e.preventDefault();
       depth = 0;
       setCover(false);
+      if (handled) return;
       const f = e.dataTransfer!.files[0];
       if (f) useStore.getState().openDrop({ file: f });
     };

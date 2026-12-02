@@ -27,7 +27,21 @@ const DAY = 86_400_000;
 // ---------------------------------------------------------------- reading what's typed
 export const TIME = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|a|p)(?![a-z])|\b([01]?\d|2[0-3]):([0-5]\d)\b/gi;
 const SEP = /^\s*(?:→|->|–|—|-|>|to|›|»)\s*$/i;
-const FLIGHT_NO = /\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b/i;
+const FLIGHT_NO = /\b([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4})\b/gi;
+// (two-letter words before a number aren't airlines: "on 12 dec", "in 3 days", "at 6", "by 5")
+const NOT_AIRLINE = new Set(['on', 'at', 'in', 'to', 'by', 'of', 'am', 'pm', 'is', 'it', 'an', 'or', 'up', 'me', 'my', 'we', 'us', 'no', 'so', 'do', 'go', 'be', 'he', 'if', 'as', 'th', 'st', 'nd', 'rd']);
+const flightNoIn = (s: string) => {
+  // (in capitals it's a code: AS is Alaska, AM Aeroméxico)
+  for (const m of s.matchAll(FLIGHT_NO)) if (m[1] === m[1].toUpperCase() || !NOT_AIRLINE.has(m[1].toLowerCase())) return m;
+  return null;
+};
+/** The landing: the arrival clock time on whichever day (the day before, the same, or up to 3 after) makes the
+ *  shortest flight — eastbound over the date line lands "yesterday" (Tokyo 00:05 → Los Angeles 17:00 the day before). */
+const landing = (y: number, m: number, d: number, min: number, zone: string, start: number) => {
+  let best = NaN;
+  for (let k = -1; k <= 3; k++) { const t = instantOf(y, m, d + k, min, zone); if (t > start && !(t >= best)) best = t; }
+  return best;
+};
 
 interface Tok { text: string; start: number; end: number }
 const tokens = (s: string, re: RegExp): Tok[] => [...s.matchAll(re)].map((m) => ({ text: m[0], start: m.index!, end: m.index! + m[0].length }));
@@ -64,7 +78,7 @@ export function parseFlight(text: string, now = new Date()): FlightPlan | null {
       const joined = SEP.test(between) || SEP.test(between.replace(TIME, ' ').replace(/\s+/g, ' '));
       const caps = a.text === a.text.toUpperCase() && b.text === b.text.toUpperCase();
       const bracketed = text[a.start - 1] === '(' && text[a.end] === ')' && text[b.start - 1] === '(' && text[b.end] === ')'; // "Toronto (YYZ) … Phoenix (PHX)"
-      if (joined || (caps && bracketed) || (caps && /flight|✈|→|->/i.test(text)) || (caps && FLIGHT_NO.test(text.replace(a.text, '').replace(b.text, '')))) pair = [a, b];
+      if (joined || (caps && bracketed) || (caps && /flight|✈|→|->/i.test(text)) || (caps && !!flightNoIn(text.replace(a.text, '').replace(b.text, '')))) pair = [a, b];
     }
   if (!pair) return null;
   const from = airport(pair[0].text)!, to = airport(pair[1].text)!;
@@ -79,7 +93,7 @@ export function parseFlight(text: string, now = new Date()): FlightPlan | null {
   arr ??= rest.shift();
   if (!dep) return null;
 
-  const noMatch = FLIGHT_NO.exec(text.slice(0, pair[0].start) + ' ' + text.slice(pair[1].end).replace(TIME, ' '));
+  const noMatch = flightNoIn(text.slice(0, pair[0].start) + ' ' + text.slice(pair[1].end).replace(TIME, ' '));
   const no = noMatch && !/^\d+$/.test(noMatch[1]) && !airport(noMatch[0].replace(/\s/g, '').slice(0, 3)) ? `${noMatch[1].toUpperCase()} ${noMatch[2]}` : undefined;
 
   // the date: whatever's left, read like any quick-add text ("dec 12", "next friday")
@@ -98,10 +112,9 @@ export function parseFlight(text: string, now = new Date()): FlightPlan | null {
   let end = start + 2 * 3_600_000; // no arrival time given: 2 hours, until it's filled in
   if (arr) {
     // the arrival's date at the destination: the same calendar day (+N if written), moved on until it's after departure
-    end = instantOf(y, m, d + plusDays, minutesOf(arr.text), to.zone);
-    for (let k = 0; end <= start && k < 3; k++) end = instantOf(y, m, d + plusDays + k + 1, minutesOf(arr.text), to.zone);
+    end = plusDays ? instantOf(y, m, d + plusDays, minutesOf(arr.text), to.zone) : landing(y, m, d, minutesOf(arr.text), to.zone, start);
   }
-  if (end <= start) return null;
+  if (!(end > start)) return null;
   const flight: FlightInfo = { ...(no ? { no } : {}), from: from.code, to: to.code, fromZone: from.zone, toZone: to.zone };
   return { title: flightTitle(flight), start, end, flight, from, to, hasArrival: !!arr };
 }
@@ -282,10 +295,9 @@ export function parseItinerary(text: string, now = new Date()): FlightPlan[] {
     const from = airport(ports[0].text)!, to = airport(ports[1].text)!;
     const [y, m, dd] = date;
     const start = instantOf(y, m, dd, minutesOf(ts[0]), from.zone);
-    let end = ts[1] ? instantOf(y, m, dd, minutesOf(ts[1]), to.zone) : start + 2 * 3_600_000;
-    for (let k = 1; end <= start && k <= 3; k++) end = instantOf(y, m, dd + k, minutesOf(ts[1]), to.zone);
+    const end = ts[1] ? landing(y, m, dd, minutesOf(ts[1]), to.zone, start) : start + 2 * 3_600_000;
     const key = `${a.no ?? from.code + to.code}|${y}-${m}-${dd}`;
-    if (end <= start || seen.has(key)) return; // (emails often repeat a segment: the summary, then the details)
+    if (!(end > start) || seen.has(key)) return; // (emails often repeat a segment: the summary, then the details)
     seen.add(key);
     const flight: FlightInfo = { ...(a.no ? { no: a.no } : {}), from: from.code, to: to.code, fromZone: from.zone, toZone: to.zone };
     out.push({ title: flightTitle(flight), start, end, flight, from, to, hasArrival: !!ts[1] });

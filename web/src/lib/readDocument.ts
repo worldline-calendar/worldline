@@ -84,26 +84,40 @@ export function emailText(raw: string) {
   const body = rest.join('\n\n');
   const header = (k: string) => new RegExp(`^${k}:\\s*(.+(?:\\r?\\n[ \\t].+)*)`, 'im').exec(head)?.[1].replace(/\r?\n[ \t]+/g, ' ').trim();
   const keep = ['From', 'Date', 'Subject'].map((k) => (header(k) ? `${k === 'Date' ? 'Sent' : k}: ${decodeWords(header(k)!)}` : '')).filter(Boolean);
-  const boundary = /boundary="?([^";\r\n]+)"?/i.exec(head)?.[1];
-  let text = body;
-  let encoding = header('Content-Transfer-Encoding') ?? '';
-  if (boundary) {
-    const parts = body.split(`--${boundary}`);
-    const plain = parts.find((p) => /content-type:\s*text\/plain/i.test(p)) ?? parts.find((p) => /content-type:\s*text\/html/i.test(p)) ?? '';
-    const [ph, ...pb] = plain.split(/\r?\n\r?\n/);
-    text = pb.join('\n\n');
-    encoding = /content-transfer-encoding:\s*(\S+)/i.exec(ph)?.[1] ?? '';
-    if (/text\/html/i.test(ph)) text = htmlText(decode(text, encoding)), encoding = '';
-  }
-  return [...keep, '', decode(text, encoding)].join('\n');
+  // the readable part, however deep: a booking with a PDF attached is multipart/mixed holding multipart/alternative
+  const body0 = bestPart(head, body, 0);
+  return [...keep, '', body0].join('\n');
 }
-function decode(s: string, encoding: string) {
+/** A MIME entity's text: its plain part (else its HTML, as text), looking inside nested parts, decoded in its charset. */
+function bestPart(head: string, body: string, depth: number): string {
+  const ctype = /^content-type:\s*([^\r\n]+(?:\r?\n[ \t][^\r\n]+)*)/im.exec(head)?.[1] ?? 'text/plain';
+  const enc = /^content-transfer-encoding:\s*(\S+)/im.exec(head)?.[1] ?? '';
+  const charset = /charset="?([^";\s]+)"?/i.exec(ctype)?.[1];
+  const boundary = /boundary="?([^";\r\n]+)"?/i.exec(ctype)?.[1];
+  if (boundary && depth < 6) {
+    const parts = body.split(`--${boundary}`).slice(1).filter((p) => !p.startsWith('--')).map((p) => {
+      const [h, ...b] = p.replace(/^\r?\n/, '').split(/\r?\n\r?\n/);
+      return { h, b: b.join('\n\n') };
+    });
+    const kind = (p: { h: string }) => /^content-type:\s*([^;\r\n]+)/im.exec(p.h)?.[1].toLowerCase() ?? 'text/plain';
+    const attached = (p: { h: string }) => /^content-disposition:\s*attachment/im.test(p.h);
+    const pick = parts.find((p) => kind(p) === 'text/plain' && !attached(p)) ?? parts.find((p) => kind(p) === 'text/html' && !attached(p));
+    if (pick) return bestPart(pick.h, pick.b, depth + 1);
+    for (const p of parts) if (kind(p).startsWith('multipart/')) { const t = bestPart(p.h, p.b, depth + 1); if (t.trim()) return t; }
+    return '';
+  }
+  const text = decode(body, enc, charset);
+  return /text\/html/i.test(ctype) ? htmlText(text) : text;
+}
+
+function decode(s: string, encoding: string, charset?: string) {
+  const td = () => { try { return new TextDecoder(charset || 'utf-8'); } catch { return new TextDecoder(); } }; // (windows-1252, iso-8859-1…)
   if (/base64/i.test(encoding)) {
-    try { return new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0))); } catch { return s; }
+    try { return td().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0))); } catch { return s; }
   }
   if (/quoted-printable/i.test(encoding)) {
     const bytes = s.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
-    try { return new TextDecoder().decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))); } catch { return bytes; }
+    try { return td().decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))); } catch { return bytes; }
   }
   return s;
 }

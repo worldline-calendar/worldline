@@ -11,7 +11,7 @@ use objc2::sel;
 use objc2::AnyThread;
 use objc2_app_kit::NSColorSpace;
 use objc2_event_kit::{
-  EKAuthorizationStatus, EKCalendar, EKEntityType, EKEvent, EKEventStore, EKRecurrenceDayOfWeek, EKRecurrenceEnd,
+  EKAlarm, EKAuthorizationStatus, EKCalendar, EKEntityType, EKEvent, EKEventStore, EKRecurrenceDayOfWeek, EKRecurrenceEnd,
   EKRecurrenceFrequency, EKRecurrenceRule, EKSpan, EKWeekday,
 };
 use objc2_foundation::{NSArray, NSDate, NSError, NSNumber, NSString, NSURL};
@@ -68,6 +68,7 @@ pub struct EkSave {
   notes: Option<String>,
   url: Option<String>,
   rule: Option<EkRule>, // a new repeating event
+  alarms: Option<Vec<f64>>, // minutes before the start; None: leave the event's alarms as they are
 }
 
 fn date(ms: f64) -> Retained<NSDate> {
@@ -295,13 +296,21 @@ pub fn save(s: EkSave) -> Result<String, String> {
     ev.setLocation(s.location.as_deref().map(ns).as_deref());
     ev.setNotes(s.notes.as_deref().map(ns).as_deref());
     // (a link EventKit can't read leaves the event's link as it was, rather than clearing it)
+    // (none sent: the event keeps its link, which may be one Worldline doesn't show — message:, maps:; "" clears it)
     match s.url.as_deref() {
-      None => ev.setURL(None),
+      None => {}
+      Some("") => ev.setURL(None),
       Some(u) => {
         if let Some(url) = NSURL::URLWithString(&ns(u)) {
           ev.setURL(Some(&url));
         }
       }
+    }
+    // (Worldline's reminders, written into the event: the Calendar app, and the iPhone through iCloud, remind you
+    // even when Worldline isn't open)
+    if let Some(mins) = &s.alarms {
+      let alarms: Vec<Retained<EKAlarm>> = mins.iter().take(5).map(|m| unsafe { EKAlarm::alarmWithRelativeOffset(-m * 60.0) }).collect();
+      unsafe { ev.setAlarms(Some(&NSArray::from_retained_slice(&alarms))) };
     }
     if s.ext.is_none() {
       if let Some(r) = &s.rule {
@@ -334,7 +343,7 @@ pub fn delete(ext: String, occ: f64, calendar: String) -> Result<(), String> {
 mod tests {
   use super::*;
   fn ev(start: f64, end: f64) -> EkSave {
-    EkSave { ext: None, occ: None, calendar: "c".into(), title: "t".into(), start, end, all_day: false, location: None, notes: None, url: None, rule: None }
+    EkSave { ext: None, occ: None, calendar: "c".into(), title: "t".into(), start, end, all_day: false, location: None, notes: None, url: None, rule: None, alarms: None }
   }
   #[test]
   fn checks_what_it_is_asked_to_save() {

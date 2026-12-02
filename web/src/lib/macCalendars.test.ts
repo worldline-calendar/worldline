@@ -148,3 +148,36 @@ describe('what Worldline remembers about the Mac’s events', () => {
     expect(plan.events).toHaveLength(1); // the event itself stays (your history)
   });
 });
+
+describe('links and reminders through the Calendar app', () => {
+  it('a link Worldline can’t open (message:, maps:) is left alone: nothing is pushed, round after round', () => {
+    const m = [mac({ url: 'message:%3C1234@mail.example%3E' })];
+    const s = imported(m);
+    expect(s.events[0].url).toBeUndefined();
+    const p = run(s.events, m, s.known);
+    expect(p.pushes).toEqual([]);
+  });
+  it('an edit in Worldline to such an event saves without touching its link', () => {
+    const m = [mac({ url: 'maps:?q=Bloor' })];
+    const s = imported(m);
+    const p = run([{ ...s.events[0], title: 'Group meeting (moved)' }], m, s.known);
+    expect(p.pushes).toHaveLength(1);
+    expect((p.pushes[0] as { save: { url?: string } }).save.url).toBeUndefined();
+  });
+  it('a web link taken out in Worldline is cleared on the Mac', () => {
+    const m = [mac({ url: 'https://example.com/agenda' })];
+    const s = imported(m);
+    const { url: _u, ...noLink } = s.events[0];
+    const p = run([noLink as CalEvent], m, s.known);
+    expect((p.pushes[0] as { save: { url?: string } }).save.url).toBe('');
+  });
+  it('a new flight carries its three reminders to the Calendar app; a set reminder carries one; "none" clears', () => {
+    const base = { id: 'w1', calendarId: CAL, title: 'AC 743 to San Francisco', start: t(22, 8), end: t(22, 13), allDay: false };
+    const flight = { ...base, flight: { no: 'AC 743', from: 'YYZ', to: 'SFO', fromZone: 'America/Toronto', toZone: 'America/Los_Angeles' } };
+    const save = (e: CalEvent) => (run([e], []).pushes[0] as { save: { alarms?: number[] } }).save.alarms;
+    expect(save(flight as CalEvent)).toEqual([4320, 1440, 180]);
+    expect(save({ ...base, alert: 30 } as CalEvent)).toEqual([30]);
+    expect(save({ ...base, alert: null } as CalEvent)).toEqual([]);
+    expect(save(base as CalEvent)).toBeUndefined();
+  });
+});

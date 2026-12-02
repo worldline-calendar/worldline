@@ -60,6 +60,9 @@ export function upcomingAlerts(events: CalEvent[], calendars: CalendarSource[], 
     if (ev.kind === 'task' || (ev.kind === 'deadline' && ev.done)) continue;
     const cal = cals.get(ev.calendarId);
     if (ev.kind !== 'deadline' && cal && !cal.visible) continue;
+    // (a flight in one of the Mac's calendars carries its three reminders there — lib/macCalendars.ts toSave — so the
+    // Calendar app, and an iPhone, remind you; reminding here too would say it twice)
+    if (ev.flight && ev.alert === undefined && cal?.mac && !cal.alerts && ev.ext) continue;
     if (ev.flight && ev.alert === undefined && !(cal && cal.alerts === false)) {
       // a flight: 3 days (pack, documents), a day (check-in opens), 3 hours (leave for the airport)
       for (const m of FLIGHT_ALERTS) {

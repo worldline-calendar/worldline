@@ -104,3 +104,19 @@ describe('a flight line copied from an email', () => {
     expect(f.end).toBe(at('2027-01-13T17:32:00Z')); // 10:32 MST
   });
 });
+
+describe('typed flights: words and the date line', () => {
+  const now = new Date(2026, 11, 1);
+  it('"on 12 dec" is a date, not flight ON 12', () => {
+    const f = parseFlight('YYZ to LHR on 12 dec 6:40pm', now)!;
+    expect(f.flight.no).toBeUndefined();
+    expect(new Date(f.start).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' })).toBe('2026-12-12'); // (Toronto's date: Tokyo's is the 13th)
+  });
+  it('codes in capitals are still airlines (AM is Aeroméxico)', () => {
+    expect(parseFlight('AM 693 MEX to TIJ dec 12 9:00 10:30', now)!.flight.no).toBe('AM 693');
+  });
+  it('eastbound over the date line lands the day before', () => {
+    const f = parseFlight('NH 106 HND LAX dec 12 00:05 17:00', now)!;
+    expect((f.end - f.start) / 3_600_000).toBeCloseTo(9.9, 1);
+  });
+});

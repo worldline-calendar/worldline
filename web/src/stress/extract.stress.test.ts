@@ -238,4 +238,21 @@ AC 743 Toronto (YYZ) 08:00 → San Francisco (SFO) 10:25 Mon Dec 7, 2026
 Check-out our partner offers`, new Date(2026, 10, 30));
     expect(r.every((p) => !p.travel)).toBe(true);
   });
+  it('an email with a PDF attached: the text inside the nested parts is read', async () => {
+    const { emailText } = await import('../lib/readDocument');
+    const b64 = (t: string) => Buffer.from(t, 'utf8').toString('base64');
+    const raw = ['From: Bookings <no-reply@example.com>', 'Subject: Your trip', 'Content-Type: multipart/mixed; boundary="OUT"', '',
+      '--OUT', 'Content-Type: multipart/alternative; boundary="IN"', '',
+      '--IN', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64('AC 743 Toronto (YYZ) 08:00 → San Francisco (SFO) 10:25 Mon Dec 7, 2026 · Café'), '--IN--',
+      '--OUT', 'Content-Type: application/pdf', 'Content-Disposition: attachment; filename="e-ticket.pdf"', 'Content-Transfer-Encoding: base64', '', 'JVBERi0xLjQK', '--OUT--'].join('\r\n');
+    const t = emailText(raw);
+    expect(t).toContain('AC 743 Toronto');
+    expect(t).toContain('Café');
+    expect(t).not.toContain('JVBERi');
+  });
+  it('a Latin-1 email keeps its accents', async () => {
+    const { emailText } = await import('../lib/readDocument');
+    const raw = 'Subject: x\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nR=E9union mardi';
+    expect(emailText(raw)).toContain('Réunion mardi');
+  });
 });

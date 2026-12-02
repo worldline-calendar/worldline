@@ -15,7 +15,7 @@ import { cls, fmtHour, fmtTime, fmtTimeRange } from '../lib/format';
 import { FLIGHT_COLOR, FLIGHT_LEAD, flightLength, flightTimes, tripsOf } from '../lib/flights';
 import { airport } from '../lib/airports';
 import { asButton } from '../lib/a11y';
-import { localZone, wallClock, zoneAbbr, zoneCity } from '../lib/zone';
+import { localZone, wallClock, zoneAbbr, zoneCity, zoneOffset } from '../lib/zone';
 import { iconOf, TRAVEL_COLOR, TravelIcon } from '../components/TravelIcon';
 import { URGENCY_COLOR, countdown, runwayStart, urgency } from '../lib/deadlines';
 import { taskAsEvent } from '../lib/tasks';
@@ -73,10 +73,15 @@ export function TimeGrid({ days }: { days: number }) {
   const homeZone = useStore((s) => s.homeZone);
   // A trip in view (lib/flights.ts): its local hours alongside, so a plan for London reads in London time too
   const allEvents = useStore((s) => s.events);
-  const flights = useMemo(() => allEvents.filter((e) => e.flight), [allEvents]);
+  const allCalendars = useStore((s) => s.calendars);
+  // (only flights you can see drive the ribbons, the trip bars and the trip clock: a hidden calendar's don't)
+  const flights = useMemo(() => {
+    const shown = new Set(allCalendars.filter((c) => c.visible).map((c) => c.id));
+    return allEvents.filter((e) => e.flight && shown.has(e.calendarId));
+  }, [allEvents, allCalendars]);
   const visible = useStore((s) => s.visibleRange);
   const tripZone = useMemo(() => {
-    const t = tripsOf(flights, homeZone || localZone()).find((x) => !x.open && x.start < visible.end && x.end > visible.start && x.zone !== zone);
+    const t = tripsOf(flights, homeZone || localZone()).find((x) => !x.open && x.start < visible.end && x.end > visible.start && zoneOffset(x.zone, x.start) !== zoneOffset(zone, x.start)); // (New York from Toronto: same clock, no second column)
     return t?.zone;
   }, [flights, homeZone, visible.start, visible.end, zone]);
   const homeOn = useStore((s) => s.showHomeHours) && zone !== homeZone;
@@ -105,7 +110,7 @@ export function TimeGrid({ days }: { days: number }) {
   const showTasks = useStore((s) => s.showTasks);
   const tasks = useStore((s) => s.tasks);
   const isShown = (e: CalEvent) =>
-    e.kind === 'deadline' ? showDeadlines : e.kind === 'task' ? showTasks : !!calById.get(e.calendarId)?.visible;
+    e.kind === 'deadline' ? showDeadlines : e.kind === 'task' ? showTasks : (calById.get(e.calendarId)?.visible ?? true); // (a calendar deleted on another device while this one was added to it: shown, not lost)
   // Checklist progress per deadline ("2/4"), for the runway label.
   const progress = useMemo(() => {
     const m = new Map<string, { done: number; total: number }>();
@@ -120,7 +125,8 @@ export function TimeGrid({ days }: { days: number }) {
   }, [tasks]);
   const defaultCal = useStore(newEventCalendarId);
 
-  const [scrollLeft, setScrollLeft] = useState(0);
+  // the first column in view: kept as a whole column, so scrolling redraws only when a new day comes in, not every frame
+  const [scrollCol, setScrollCol] = useState(0);
   const [preview, setPreviewState] = useState<Preview>(null);
   const previewRef = useRef<Preview>(null);
   const setPreview = (p: Preview) => {
@@ -132,7 +138,7 @@ export function TimeGrid({ days }: { days: number }) {
   const todayIdx = exactIndex(now);
 
   // ---- which day columns to draw --------------------------------------------------
-  const first = colW ? clamp(Math.floor(scrollLeft / colW + 0.01), 0, TOTAL_DAYS - days) : 0;
+  const first = colW ? clamp(scrollCol, 0, TOTAL_DAYS - days) : 0;
   const from = Math.max(0, first - days);
   const to = Math.min(TOTAL_DAYS, first + 2 * days + 1);
   const rangeStart = dayStart(from);
@@ -180,7 +186,7 @@ export function TimeGrid({ days }: { days: number }) {
   // ---- trips: "In London" across the all-day row, from landing until the flight out (lib/flights.ts) ----
   const tripBars = useMemo((): CalEvent[] => {
     const evs = flights;
-    return tripsOf(evs, homeZone || localZone(), useStore.getState().calendars)
+    return tripsOf(evs, homeZone || localZone())
       .filter((t) => !t.open && t.start < rangeEnd && t.end > rangeStart)
       .map((t) => {
         const f = evs.find((e) => e.id === t.id)!;
@@ -188,7 +194,7 @@ export function TimeGrid({ days }: { days: number }) {
         const e0 = new Date(t.end); e0.setHours(24, 0, 0, 0);
         return { id: t.id + TRIP, linkedTo: t.id, calendarId: f.calendarId, title: `In ${t.city}`, start: s0.getTime(), end: e0.getTime(), allDay: true };
       });
-  }, [flights, homeZone, rangeStart, rangeEnd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [flights, homeZone, rangeStart, rangeEnd]);
   const allDayBars = useMemo(() => {
     const items = [...tripBars, ...shown]
       .filter((e) => e.allDay && e.kind !== 'deadline')
@@ -238,11 +244,15 @@ export function TimeGrid({ days }: { days: number }) {
   const anchorIdx = useRef(0);
   const lastSeq = useRef(-1);
   const raf = useRef(0);
+  const reported = useRef({ i: NaN, days: 0 });
+  const colOf = (left: number) => { const w = geom.current.colW; return w ? Math.floor(left / w + 0.01) : 0; };
 
   const report = (el: HTMLDivElement) => {
     const { colW, days } = geom.current;
     if (!colW) return;
     const i = Math.round(el.scrollLeft / colW);
+    if (i === reported.current.i && days === reported.current.days) return; // (nothing new in view: no one needs telling)
+    reported.current = { i, days };
     anchorIdx.current = i;
     useStore.getState().setVisibleRange({ start: dayStart(i), end: dayEnd(i + days - 1) });
   };
@@ -253,7 +263,7 @@ export function TimeGrid({ days }: { days: number }) {
       raf.current = 0;
       const el = scrollerRef.current;
       if (!el) return;
-      setScrollLeft(el.scrollLeft);
+      setScrollCol(colOf(el.scrollLeft));
       report(el);
     });
   };
@@ -262,7 +272,8 @@ export function TimeGrid({ days }: { days: number }) {
   const jumpTo = (el: HTMLDivElement, left: number) => {
     el.style.scrollSnapType = 'none';
     el.scrollLeft = left;
-    setScrollLeft(left);
+    setScrollCol(colOf(left));
+    reported.current.i = NaN; // (a jump: always tell)
     report(el);
     requestAnimationFrame(() => requestAnimationFrame(() => (el.style.scrollSnapType = '')));
   };

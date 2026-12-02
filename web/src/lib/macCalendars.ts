@@ -1,3 +1,5 @@
+import { webUrl } from '../data/validate';
+import { FLIGHT_ALERTS } from './flights';
 import type { TravelMode } from './travel';
 // Calendars on the Mac (iCloud, Google, Exchange… via the Calendar app), kept in step with Worldline both ways. Pure:
 // given what the Mac has, what Worldline has, and what each event looked like the last time the two agreed (`known`),
@@ -44,6 +46,7 @@ export interface MacSave {
   location?: string;
   notes?: string;
   url?: string;
+  alarms?: number[]; // minutes before; unset: the event's alarms on the Mac stay as they are
   rule?: { freq: Recurrence['freq']; interval: number; by_day: number[]; until?: number; nth?: number; nths?: number[]; by_month_day?: number[] };
 }
 
@@ -87,7 +90,8 @@ export function fromMac(m: MacEvent): CalEvent {
   if (notes) ev.notes = notes;
   if (r1.flight) ev.flight = r1.flight;
   if (travel) ev.travel = travel;
-  if (m.url) ev.url = m.url;
+  // (a link Worldline can't open — message:, maps:, tel: — isn't taken in, and a save leaves it alone on the Mac)
+  if (webUrl(m.url)) ev.url = webUrl(m.url);
   return m.all_day ? encodeEvent(ev) : ev;
 }
 
@@ -104,6 +108,11 @@ export function toSave(e: CalEvent, macCalendar: string, decode: (e: CalEvent) =
   if (d.location) s.location = d.location;
   if (d.notes || d.flight || d.travel) s.notes = [d.notes, d.travel && travelLine(d.travel), d.flight && flightLine(d.flight)].filter(Boolean).join('\n\n');
   if (d.url) s.url = d.url;
+  // its reminders, so the Calendar app (and an iPhone, through iCloud) reminds you: a flight's three, a set one,
+  // none when turned off; the usual default is left to the Calendar app
+  if (e.alert === null) s.alarms = [];
+  else if (typeof e.alert === 'number') s.alarms = [e.alert];
+  else if (e.flight) s.alarms = [...FLIGHT_ALERTS];
   if (d.recurrence) s.rule = { freq: d.recurrence.freq, interval: d.recurrence.interval, by_day: d.recurrence.byDay ?? [], ...(d.recurrence.until ? { until: d.recurrence.until } : {}), ...(d.recurrence.nth ? { nth: d.recurrence.nth } : {}), ...(d.recurrence.nths?.length ? { nths: d.recurrence.nths } : {}), ...(d.recurrence.byMonthDay?.length ? { by_month_day: d.recurrence.byMonthDay } : {}) };
   return s;
 }
@@ -162,7 +171,10 @@ export function reconcile(
       if (fm === fw) nextKnown[key] = fm;
       else if (k === fm) {
         // changed only in Worldline
-        pushes.push({ op: 'save', key, save: toSave(w, macCals.get(w.calendarId)!, decode), fp: fw });
+        const save = toSave(w, macCals.get(w.calendarId)!, decode);
+        // (no link here: clear the Mac's only if Worldline had one and it was taken out; else leave whatever it has)
+        if (!save.url && (JSON.parse(fm) as unknown[])[7]) save.url = '';
+        pushes.push({ op: 'save', key, save, fp: fw });
       } else {
         // changed on the Mac (or both): the Mac's version, keeping Worldline's id and its own extras (alert…)
         out.set(w.id, { ...w, ...m, id: w.id, location: m.location, notes: m.notes, url: m.url });

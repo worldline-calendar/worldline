@@ -113,7 +113,7 @@ export function MonthView() {
 
   // ---- per-week layout: bars for multi-day/all-day, dot rows for timed ------------
   const rows = useMemo(() => {
-    const vis = events.filter((e) => (e.kind === 'deadline' ? showDeadlines : e.kind === 'task' ? showTasks : calById.get(e.calendarId)?.visible));
+    const vis = events.filter((e) => (e.kind === 'deadline' ? showDeadlines : e.kind === 'task' ? showTasks : (calById.get(e.calendarId)?.visible ?? true)));
     const out: { r: number; items: Item[]; more: number[] }[] = [];
     for (let r = rowFrom; r < rowTo; r++) {
       const d0 = r * 7;
