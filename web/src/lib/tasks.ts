@@ -106,11 +106,15 @@ export const stripTaskPrefix = (s: string) => s.replace(TASK_PREFIX, '');
 export const ACTION =
   /^(?:e-?mail|call|phone|text|message|reply|respond|ask|tell|remind|buy|get|grab|order|pick up|drop off|return|send|mail|post|ship|pay|book(?!\s+club)|renew|cancel|submit|apply|register|sign|file|finish|write|draft|edit|read|review|revise|proofread|fix|debug|update|upgrade|install|backup|back up|clean|tidy|wash|water|feed|print|scan|upload|download|prepare|prep|plan|organi[sz]e|check|look into|follow up|research|make|bring|take|move|pack|charge|refill|test|run|merge|push|commit)\b/i;
 
+/** All day over more than one day ("jan 11 to jan 15"). (A day can be 25 hours long, when the clocks go back.) */
+export const spansDays = (p: Parsed) => p.allDay && p.end - p.start > 26 * 3_600_000;
+
 export function guessKind(input: string, p: Parsed): ItemKind {
   if (hasTaskPrefix(input)) return 'task';
   if (p.deadline) return 'deadline';
   if (p.recurrence) return 'event';
   if (!p.hasDate && !p.timeFromWords) return 'task'; // nothing said about when: a to-do, not an event at the next hour
+  if (p.hasDay && spansDays(p)) return 'event'; // (a to-do has one day: "test trip jan 11 to jan 15" lost its end)
   if (p.hasDay && !p.hasTime && !p.timeFromWords && ACTION.test(p.title)) return 'task';
   return 'event';
 }

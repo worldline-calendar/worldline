@@ -8,7 +8,7 @@ import { parseQuick, type Parsed } from './quickparse';
 import { describeRecurrence } from './recurrence';
 import { fmtTime } from './format';
 import { localZone, zoneCity } from './zone';
-import { ACTION } from './tasks';
+import { ACTION, spansDays } from './tasks';
 import { typoDistance } from './fuzzy';
 
 type Kind = 'event' | 'task' | 'deadline';
@@ -28,7 +28,7 @@ const at = (t: number, minutes: number) => {
 };
 const when = (p: Parsed) =>
   p.allDay
-    ? `${format(p.start, 'EEE MMM d')} · all day`
+    ? `${format(p.start, 'EEE MMM d')}${spansDays(p) ? ` – ${format(p.end - 12 * 3_600_000, 'EEE MMM d')}` : ''} · all day`
     : `${format(p.start, 'EEE MMM d')} · ${fmtTime(p.start)}${p.end > p.start ? `–${fmtTime(p.end)}` : ''}`;
 const repeatOr = (p: Parsed, s: string) => (p.recurrence ? describeRecurrence(p.recurrence, p.start) : s);
 
@@ -67,7 +67,7 @@ export function readings(text: string, calendars: CalendarSource[], now = new Da
     if (kind === 'task' && base.hasDay) {
       if (/\b(?:by|before|due)\b/i.test(text)) add('as-deadline', `A deadline · ${day(base.start)}`, { ...base, deadline: base.deadline ?? { leadDays: 7 } }, 'deadline');
       const allDay = base.allDay ? base : { ...base, allDay: true, start: startOfDay(base.start).getTime(), end: startOfDay(base.start).getTime() + 86_400_000 };
-      add('as-event', `An event · ${base.hasTime ? when(base) : `${day(base.start)} · all day`}`, base.hasTime ? base : allDay, 'event');
+      add('as-event', `An event · ${base.hasTime || spansDays(base) ? when(base) : `${day(base.start)} · all day`}`, base.hasTime ? base : allDay, 'event');
     } else if (kind === 'task' && (base.hasTime || base.timeFromWords)) add('as-event', `An event · ${when(base)}`, base, 'event');
     titleVariants(text, base, kind, add);
     return finish();

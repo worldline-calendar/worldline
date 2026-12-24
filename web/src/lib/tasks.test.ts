@@ -23,6 +23,9 @@ describe('event, task or deadline?', () => {
     ["Mom's birthday oct 10", 'event'], // a date but not an action
     ['NSERC proposal due nov 18', 'deadline'],
     ['gym every monday 7am', 'event'],
+    ['Test trip jan 11 to jan 15', 'event'], // several days: a to-do would keep only the first
+    ['plan retreat nov 2-4', 'event'],
+    ['todo: pack oct 8 to oct 10', 'task'], // said to be one
   ])('%s → %s', (s, k) => expect(kind(s)).toBe(k));
 
   it('task title keeps the place; due is the date', () => {

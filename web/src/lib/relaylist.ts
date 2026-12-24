@@ -21,10 +21,10 @@ export const BUILTIN = [
   'wss://relay.damus.io',
   'wss://nos.lol',
   'wss://relay.primal.net',
-  'wss://nostr.mom',
   'wss://relay.nostr.net',
-  'wss://nostr.oxtr.dev',
   'wss://relay.illuminodes.com',
+  'wss://nostr.bitcoiner.social',
+  'wss://nostr.sathoarder.com',
 ];
 
 export const TARGET = 7; // relays in use

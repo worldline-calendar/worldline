@@ -41,6 +41,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # GitHub may not let Actions open pull requests (Settings → Actions → General): the new list then sat on its
+          # branch for weeks, unseen. An issue says it's there, with a link that opens the pull request by hand.
+          ask_in_an_issue() {
+            title="Relay list: a new list is ready"
+            { echo "[Review the new list and open the pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...relays/auto-update?expand=1)"; echo; cat relay-report.md; } > relay-issue.md
+            n=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+            if [ -n "$n" ]; then gh issue edit "$n" --body-file relay-issue.md; else gh issue create --title "$title" --body-file relay-issue.md; fi
+          }
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git checkout -b relays/auto-update
@@ -50,7 +58,8 @@ jobs:
           git commit -m "Relay list: swap out relays that stopped working"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" relays/auto-update
           gh pr create --head relays/auto-update --title "Relay list: swap out relays that stopped working" --body-file relay-report.md \
-            || gh pr edit relays/auto-update --body-file relay-report.md
+            || gh pr edit relays/auto-update --body-file relay-report.md \
+            || ask_in_an_issue
 
       - name: Ask for help if the list can't fix itself
         if: steps.check.outputs.trouble != ''
