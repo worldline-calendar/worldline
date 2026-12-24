@@ -36,9 +36,14 @@ const isSubsequence = (a: string, b: string) => {
 
 /** Correct misspelled date words: "tommorrow" → "tomorrow", "wendesday" → "wednesday". */
 export function fixDateTypos(text: string) {
-  return text.replace(/[A-Za-z]{5,}/g, (w) => {
+  return text.replace(/[A-Za-z]{5,}/g, (w, at: number) => {
     const lw = w.toLowerCase();
     if (KEEP.has(lw) || DATE_WORDS.includes(lw)) return w;
+    // A name, not a misspelt day: the word after "with" ("lunch with Monda"), or a capitalised word after a verb that
+    // takes a person ("Call Sundar 3pm" isn't Sunday). ("on Tursday", "dinner Wendesday" are still corrected.)
+    const before = text.slice(0, at);
+    if (/\b(?:with|w\/|dr|mr|mrs|ms|prof|professor)\.?\s+$/i.test(before)) return w;
+    if (/^[A-Z][a-z]+$/.test(w) && /\b(?:call|email|e-mail|text|ping|phone|message|msg|meet|ask|tell|see|visit|invite|remind|skype|zoom|facetime)\s+$/i.test(before)) return w;
     if (lw.endsWith('s') && DATE_WORDS.includes(lw.slice(0, -1))) return w; // "Fridays" means a repeat; keep it
     const plural = lw.endsWith('s') ? lw.slice(0, -1) : lw; // "mondays"
     let best: string | null = null;

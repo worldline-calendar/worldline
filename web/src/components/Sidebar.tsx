@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { addDays, addMonths, format, isSameDay, isSameMonth, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
 import { useStore } from '../data/store';
-import { useDeadlinesIn, useEventsIn } from '../data/useEvents';
+import { useEventsIn, useOpenDeadlines } from '../data/useEvents';
 import { weekNumber, weekStart } from '../lib/dates';
 import { useNow } from '../lib/hooks';
 import { cls, fmtTime } from '../lib/format';
@@ -13,7 +13,7 @@ import { TasksBody, useTaskSummary } from './TasksSection';
 import { justDragged, startBlockDrag } from './BlockDrag';
 import { SchedulingBody } from './Scheduling';
 import { landingIndex, moveTo, orderedIds, shiftFor } from '../lib/reorder';
-import { restartToUpdate } from '../lib/updates';
+import { restartToUpdateOr } from '../lib/updates';
 import { isApp } from '../lib/platform';
 
 function MiniMonth() {
@@ -233,7 +233,7 @@ function Deadlines() {
   useStore((s) => s.settings.deadlineLook); // (redrawn when the colours change)
   const now = useNow(60_000);
   const today0 = startOfDay(now).getTime();
-  const events = useDeadlinesIn(today0 - 120 * 86_400_000, today0 + 400 * 86_400_000);
+  const events = useOpenDeadlines(today0 - 120 * 86_400_000, today0 + 400 * 86_400_000);
   const [showAll, setShowAll] = useState(false);
   const list = useMemo(() => events.filter((e) => e.kind === 'deadline' && !e.done).sort((a, b) => a.start - b.start), [events]);
   const tasks = useStore((s) => s.tasks);
@@ -506,7 +506,7 @@ function UpdateReady() {
   const u = useStore((s) => s.update);
   if (u.state !== 'ready') return null;
   return (
-    <button className="side-update" onClick={() => void restartToUpdate()} title="Everything is saved first">
+    <button className="side-update" onClick={() => void restartToUpdateOr((m) => useStore.getState().showToast(m))} title="Everything is saved first">
       ↻ Update to {u.version} · {isApp() ? 'Restart' : 'Reload'}
     </button>
   );

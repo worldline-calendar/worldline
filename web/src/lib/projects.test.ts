@@ -170,3 +170,21 @@ describe('pasting markdown', () => {
     expect(back.content![0].content![0].text).toBe('costs $5 and $10, slope $\\alpha = -1.8$, and $$E = mc^2$$; a lone $x$ too');
   });
 });
+
+describe('"@Name" in a to-do (third inspection)', () => {
+  const list = (...kids: DocNode[]): DocNode => doc({ type: 'taskList', content: kids });
+  it('an email address is not a person to wait on', () => {
+    const [it0] = itemsIn(list(todo('email sam@astro.example.ca about the draft')));
+    expect(it0.who).toBeUndefined();
+    expect(it0.text).toBe('email sam@astro.example.ca about the draft');
+  });
+  it('"@James" is, wherever it stands — and the text closes up around it', () => {
+    expect(itemsIn(list(todo('@James send the data'))).map((x) => [x.who, x.text])).toEqual([['James', 'send the data']]);
+    expect(itemsIn(list(todo('Send data @James by friday'))).map((x) => [x.who, x.text])).toEqual([['James', 'Send data by friday']]);
+    expect(itemsIn(list(todo('ask (@Theo) and cc x@y.org'))).map((x) => x.who)).toEqual(['Theo']);
+  });
+  it('a to-do under "Send data @James by friday" waits on that very text (so "then 1 more" finds it)', () => {
+    const items = itemsIn(list(todo('Send data @James by friday', false, [todo('Plot it')])));
+    expect(items[1].blockedBy).toBe(items[0].text);
+  });
+});

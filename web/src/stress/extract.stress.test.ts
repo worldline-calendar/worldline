@@ -23,7 +23,7 @@ describe('dropped documents, hostile and huge', () => {
     }
   });
   it('a 200 KB email reads in about a second at most', () => {
-    const para = 'Hi all, the group meeting is on Thursday Dec 3 at 2pm in MP 1318. Please send slides by Wednesday. Thanks!\n';
+    const para = 'Hi all, the group meeting is on Thursday Dec 3 at 2pm in MP 2318. Please send slides by Wednesday. Thanks!\n';
     const { r, ms } = timed(('From: a\nSubject: x\n\n' + para.repeat(1800)).slice(0, 200_000));
     expect(ms).toBeLessThan(1500 * SLACK);
     expect(r.proposals.length).toBeLessThan(50); // (the same thing over and over is kept once)
@@ -83,9 +83,9 @@ describe('drop: regressions from the UI pass', () => {
 describe('drop: meeting links', () => {
   const NOW = new Date(2026, 10, 23, 10);
   it('a Zoom invite puts the link and dial-in on the event', () => {
-    const t = `Hi all,\n\nProject sync is Wednesday Dec 2 at 10am.\n\nJoin Zoom Meeting\nhttps://utoronto.zoom.us/j/81234567890?pwd=abc123\n\nMeeting ID: 812 3456 7890\nPasscode: 445566\n\nThanks`;
+    const t = `Hi all,\n\nProject sync is Wednesday Dec 2 at 10am.\n\nJoin Zoom Meeting\nhttps://example.zoom.us/j/81234567890?pwd=abc123\n\nMeeting ID: 812 3456 7890\nPasscode: 445566\n\nThanks`;
     const [p] = extract(t, DEFAULT_CALENDARS, NOW).proposals;
-    expect(p.url).toBe('https://utoronto.zoom.us/j/81234567890?pwd=abc123');
+    expect(p.url).toBe('https://example.zoom.us/j/81234567890?pwd=abc123');
     expect(p.notes).toContain('Passcode: 445566');
     expect(p.parsed.location).toBe('Zoom');
   });

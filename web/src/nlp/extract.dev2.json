@@ -119,7 +119,7 @@
  {
   "id": "hotel-itinerary",
   "type": "travel itinerary",
-  "text": "Booking confirmation — Fairmont Château Laurier\nGuest: B. Gail\nCheck-in: Friday, December 18, 2026 (from 4:00 PM)\nCheck-out: Sunday, December 20, 2026 (by 11:00 AM)\n2 nights, 1 King room\nFree cancellation until Wednesday, December 16, 2026, 6:00 PM local time.\nAddress: 1 Rideau St, Ottawa, ON",
+  "text": "Booking confirmation — Fairmont Château Laurier\nGuest: B. Hale\nCheck-in: Friday, December 18, 2026 (from 4:00 PM)\nCheck-out: Sunday, December 20, 2026 (by 11:00 AM)\n2 nights, 1 King room\nFree cancellation until Wednesday, December 16, 2026, 6:00 PM local time.\nAddress: 1 Rideau St, Ottawa, ON",
   "items": [
    {
     "kind": "event",
@@ -262,7 +262,7 @@
  {
   "id": "dentist-text",
   "type": "sms reminder",
-  "text": "Hi Braden, this is Smile Dental reminding you of your hygiene appt on Mon Dec 7 at 3:15pm. Reply C to confirm or call 416-555-0177. Msg&data rates may apply. Reply STOP to opt out.",
+  "text": "Hi Morgan, this is Smile Dental reminding you of your hygiene appt on Mon Dec 7 at 3:15pm. Reply C to confirm or call 416-555-0177. Msg&data rates may apply. Reply STOP to opt out.",
   "items": [
    {
     "kind": "event",
@@ -466,7 +466,7 @@
  {
   "id": "rota-1",
   "type": "shift schedule",
-  "text": "Rota wk of Nov 30 — Braden\nMon 7a-3p\nTue off\nWed 3p-11p\nThu 3p-11p\nFri off\nSat 7a-3p\nSun off\nSwap requests to Kayla by Thursday.",
+  "text": "Rota wk of Nov 30 — Morgan\nMon 7a-3p\nTue off\nWed 3p-11p\nThu 3p-11p\nFri off\nSat 7a-3p\nSun off\nSwap requests to Kayla by Thursday.",
   "items": [
    {
     "kind": "event",
@@ -503,7 +503,7 @@
  {
   "id": "rota-nights",
   "type": "shift schedule",
-  "text": "NURSING UNIT 7W — DEC SCHEDULE (B. Gail)\n12/1 N  19:00-07:30\n12/2 N  19:00-07:30\n12/6 D  07:00-19:30\n12/10 OFF\n12/12 D 07:00-19:30\nMandatory in-service: 12/9 1400-1530, Rm 7-110",
+  "text": "NURSING UNIT 7W — DEC SCHEDULE (B. Hale)\n12/1 N  19:00-07:30\n12/2 N  19:00-07:30\n12/6 D  07:00-19:30\n12/10 OFF\n12/12 D 07:00-19:30\nMandatory in-service: 12/9 1400-1530, Rm 7-110",
   "items": [
    {
     "kind": "event",
@@ -541,7 +541,7 @@
  {
   "id": "retail-shifts-slack",
   "type": "slack message",
-  "text": "#store-112-schedule\nJordan T  11:02 AM\n@Braden you're on Black Friday doors 5:30a-1:30p and then Sunday 12-6. thx!!",
+  "text": "#store-112-schedule\nJordan T  11:02 AM\n@Morgan you're on Black Friday doors 5:30a-1:30p and then Sunday 12-6. thx!!",
   "items": [
    {
     "kind": "event",
@@ -780,7 +780,7 @@
  {
   "id": "journal-revision",
   "type": "email",
-  "text": "Dear Mr. Gail,\n\nManuscript ID MNRAS-26-4471 — \"A Field Guide to Backyard Comets\"\n\nThe reviewer's report is attached. We would be glad to receive a revised version within 30 days, i.e. by 23 December 2026. Please also return the signed copyright form at your earliest convenience.\n\nKind regards,\nEditorial Office",
+  "text": "Dear Mr. Hale,\n\nManuscript ID MNRAS-26-4471 — \"A Field Guide to Backyard Comets\"\n\nThe reviewer's report is attached. We would be glad to receive a revised version within 30 days, i.e. by 23 December 2026. Please also return the signed copyright form at your earliest convenience.\n\nKind regards,\nEditorial Office",
   "items": [
    {
     "kind": "deadline",
@@ -799,7 +799,7 @@
  {
   "id": "forwarded-1",
   "type": "forwarded email",
-  "text": "FYI — can you make this?\n\n---------- Forwarded message ---------\nFrom: Hannah Cole <hcole@northwindlaw.ca>\nDate: Fri, Nov 20, 2026 at 4:51 PM\nSubject: Closing — 88 Galley Ave\nTo: Mark Gail\n\nHi Mark, the closing is set for Wednesday, December 16. Please come to our office at 11:00 am to sign. Bring two pieces of government ID. Funds must be wired by Tuesday, December 15 at noon.",
+  "text": "FYI — can you make this?\n\n---------- Forwarded message ---------\nFrom: Hannah Cole <hcole@northwindlaw.ca>\nDate: Fri, Nov 20, 2026 at 4:51 PM\nSubject: Closing — 88 Galley Ave\nTo: Mark Hale\n\nHi Mark, the closing is set for Wednesday, December 16. Please come to our office at 11:00 am to sign. Bring two pieces of government ID. Funds must be wired by Tuesday, December 15 at noon.",
   "items": [
    {
     "kind": "event",
@@ -852,7 +852,7 @@
  {
   "id": "reply-quoted",
   "type": "email reply",
-  "text": "Thursday works — let's do 2pm on Dec 3 at the Starbucks on Queen.\n\nOn Mon, Nov 23, 2026 at 9:12 AM Bob Tran <bob.tran@gmail.com> wrote:\n> Hey, want to catch up about the reunion? I'm free Tuesday Nov 24 at 10 or\n> Thursday afternoon. Also don't forget the deposit is due Nov 25.",
+  "text": "Thursday works — let's do 2pm on Dec 3 at the Starbucks on Queen.\n\nOn Mon, Nov 23, 2026 at 9:12 AM Bob Tran <bob.tran@example.com> wrote:\n> Hey, want to catch up about the reunion? I'm free Tuesday Nov 24 at 10 or\n> Thursday afternoon. Also don't forget the deposit is due Nov 25.",
   "items": [
    {
     "kind": "event",
@@ -866,7 +866,7 @@
  {
   "id": "reply-quoted-2",
   "type": "email reply",
-  "text": "Sounds good. I'll drop the keys off Saturday morning.\n\nSent from my iPhone\n\n> On Nov 22, 2026, at 6:40 PM, Ines <ines.v@outlook.com> wrote:\n>\n> Can you water the plants while we're away Dec 10–14? Keys are with the concierge until Friday Dec 4.",
+  "text": "Sounds good. I'll drop the keys off Saturday morning.\n\nSent from my iPhone\n\n> On Nov 22, 2026, at 6:40 PM, Ines <ines.v@example.com> wrote:\n>\n> Can you water the plants while we're away Dec 10–14? Keys are with the concierge until Friday Dec 4.",
   "items": [
    {
     "kind": "task",
@@ -978,7 +978,7 @@
  {
   "id": "teams-chat",
   "type": "teams message",
-  "text": "[11/23 9:55 AM] Alvarez, Diego\nCan you cover the client demo tomorrow 11-11:30? I'll send the deck tonight.\n[11/23 9:57 AM] Gail, Braden\nyep, on it",
+  "text": "[11/23 9:55 AM] Alvarez, Diego\nCan you cover the client demo tomorrow 11-11:30? I'll send the deck tonight.\n[11/23 9:57 AM] Hale, Morgan\nyep, on it",
   "items": [
    {
     "kind": "event",
@@ -1207,7 +1207,7 @@
  {
   "id": "lease-letter",
   "type": "letter",
-  "text": "Dear Tenant,\n\nThis is notice that your lease at 14 Harbord St, Unit 2 ends on February 28, 2027. Please let us know by December 31, 2026 whether you intend to renew. A unit inspection is scheduled for Wednesday, January 6, 2027 between 10:00 a.m. and 2:00 p.m.\n\nRegards, Kingsway Property Mgmt",
+  "text": "Dear Tenant,\n\nThis is notice that your lease at 14 Alder St, Unit 2 ends on February 28, 2027. Please let us know by December 31, 2026 whether you intend to renew. A unit inspection is scheduled for Wednesday, January 6, 2027 between 10:00 a.m. and 2:00 p.m.\n\nRegards, Kingsway Property Mgmt",
   "items": [
    {
     "kind": "deadline",
@@ -1220,7 +1220,7 @@
     "title": "Unit inspection",
     "start": "2027-01-06 10:00",
     "end": "2027-01-06 14:00",
-    "loc": "14 Harbord St, Unit 2"
+    "loc": "14 Alder St, Unit 2"
    },
    {
     "kind": "deadline",
@@ -1291,7 +1291,7 @@
  {
   "id": "interview-invite",
   "type": "email",
-  "text": "Hi Braden,\n\nThanks for applying to Shopify! We'd like to invite you to a 45-minute video interview on Monday, December 7, 2026 at 1:00 PM ET. Please complete the short online assessment beforehand, by Friday, December 4.\n\nBest,\nRecruiting",
+  "text": "Hi Morgan,\n\nThanks for applying to Shopify! We'd like to invite you to a 45-minute video interview on Monday, December 7, 2026 at 1:00 PM ET. Please complete the short online assessment beforehand, by Friday, December 4.\n\nBest,\nRecruiting",
   "items": [
    {
     "kind": "event",
@@ -1513,7 +1513,7 @@
  {
   "id": "none-quoted-only",
   "type": "email reply",
-  "text": "Thanks, sorry I can't make it this time!\n\nOn Mon, Nov 23, 2026 at 8:30 AM Alex Park <alex.p@gmail.com> wrote:\n> Trivia night at the Duke, Thursday Dec 3 at 8pm — who's in?",
+  "text": "Thanks, sorry I can't make it this time!\n\nOn Mon, Nov 23, 2026 at 8:30 AM Alex Park <alex.p@example.com> wrote:\n> Trivia night at the Duke, Thursday Dec 3 at 8pm — who's in?",
   "items": []
  },
  {

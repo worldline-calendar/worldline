@@ -1,7 +1,7 @@
 // Day indices count calendar days from a fixed date, in whatever zone the device is in now: travelling with the app
 // open (the zone changes under it) mustn't shift the days or start them at 9 PM.
 import { afterEach, describe, expect, it } from 'vitest';
-import { dateAt, dayIndex, setWeekStart, weekStart } from './dates';
+import { dateAt, dayIndex, daysCovered, setWeekStart, weekStart } from './dates';
 
 const zone0 = process.env.TZ;
 afterEach(() => {
@@ -34,5 +34,15 @@ describe('day indices', () => {
     expect(dayIndex(new Date(2026, 10, 1, 23, 30))).toBe(dayIndex(new Date(2026, 10, 1, 0, 30))); // a 25-hour day
     expect(dateAt(a + 1).getTime() - dateAt(a).getTime()).toBe(24 * 3_600_000);
     expect(dateAt(a + 2).getTime() - dateAt(a + 1).getTime()).toBe(23 * 3_600_000);
+  });
+});
+
+describe('the days an event is on (the dots in the phone’s month)', () => {
+  const d = (n: number, h = 0) => new Date(2026, 11, n, h).getTime();
+  it('every day of a trip, not the midnight it ends at, and only inside the stretch shown', () => {
+    expect(daysCovered({ start: d(3, 9), end: d(7, 17) }, d(1), d(31))).toEqual([3, 4, 5, 6, 7].map((n) => d(n)));
+    expect(daysCovered({ start: d(3), end: d(5) }, d(1), d(31))).toEqual([d(3), d(4)]);
+    expect(daysCovered({ start: d(3), end: d(9) }, d(5), d(7))).toEqual([d(5), d(6)]);
+    expect(daysCovered({ start: d(3, 9), end: d(3, 9) }, d(1), d(31))).toEqual([d(3)]);
   });
 });

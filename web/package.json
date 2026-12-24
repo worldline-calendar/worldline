@@ -1,11 +1,11 @@
 {
   "name": "worldline",
   "private": true,
-  "version": "0.20.11",
+  "version": "0.20.12",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
-    "dev": "vite --host",
+    "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
@@ -63,7 +63,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "typescript": "^7.0.2",
-    "vite": "^8.3.3",
+    "vite": "^8.4.5",
     "vitest": "^5.0.3"
   }
 }

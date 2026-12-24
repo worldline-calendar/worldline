@@ -8,8 +8,9 @@
 import { startOfDay } from 'date-fns';
 import { useStore } from './store';
 import { sideStore } from './persist';
-import { calendarIdFor, fingerprint, keyOf, reconcile, type MacEvent, type Push } from '../lib/macCalendars';
+import { calendarIdFor, fromMac, goneMark, keyOf, pruneKnown, reconcile, toSave, type MacEvent, type Push } from '../lib/macCalendars';
 import { decodeEvent } from '../lib/recurrence';
+import { decodeDay } from '../lib/zone';
 import { isApp } from '../lib/platform';
 import type { CalEvent, CalendarSource } from './types';
 
@@ -78,6 +79,12 @@ async function once() {
   const host = await macHost();
   const mine = () => new Map(useStore.getState().calendars.filter((c) => c.mac?.host === host).map((c) => [c.id, c.mac!.id]));
   const macCals = mine();
+  {
+    // (a calendar that isn't shown any more: what its events looked like is forgotten — see pruneKnown)
+    const st = useStore.getState();
+    const kept = pruneKnown(st.macKnown, new Set(st.calendars.map((c) => c.id)));
+    if (kept !== st.macKnown) st.setMacKnown(kept);
+  }
   if (!macCals.size) return;
   if ((await macAccess()) !== 'full') return; // (Settings → Calendars says what to do)
 
@@ -117,21 +124,25 @@ async function once() {
   if (deletes.length > MAX_DELETES) {
     plan.pushes = plan.pushes.filter((p) => p.op !== 'delete');
     for (const d of deletes) delete plan.known[d.key]; // (unknown again: the next look brings them back)
-    useStore.getState().showToast(`Worldline didn’t delete ${deletes.length} events in the Calendar app all at once — they’re coming back here. Delete them in the Calendar app if you meant to.`, false);
+    // …those the Mac is asked about, that is. One long past or more than a year ahead isn't looked at: it stays in
+    // the Calendar app and doesn't return here (until the stretch of time looked at reaches it).
+    const asked = new Set(mac.map((m) => keyOf(fromMac(m).ext!)));
+    const unseen = deletes.filter((d) => !asked.has(d.key)).length;
+    const back = unseen === deletes.length ? 'they stay there, but are too far back or ahead to be shown here again' : unseen ? `they’re coming back here (but for ${unseen} too far back or ahead, which stay there only)` : 'they’re coming back here';
+    useStore.getState().showToast(`Worldline didn’t delete ${deletes.length} events in the Calendar app all at once — ${back}. Delete them in the Calendar app if you meant to.`, false);
     setTimeout(() => void syncMacCalendars(), 1000);
   }
 
   // …and the same brake on creating and saving: many at once means something is off (it's never a person typing)
-  const writes = plan.pushes.filter((p) => p.op !== 'delete');
-  if (writes.length > MAX_WRITES) {
-    plan.pushes = [...plan.pushes.filter((p) => p.op === 'delete'), ...writes.slice(0, MAX_WRITES)];
-    for (const p of writes.slice(MAX_WRITES)) if (p.op === 'save') delete plan.known[p.key]; // (looked at again next round)
-    setTimeout(() => void syncMacCalendars(), 5000);
-  }
+  // (the rest wait for the next round: what was last agreed stays as it is, so they're still "changed in Worldline"
+  // then — forgetting it would hand them to the Calendar app's old version instead. A new event the Mac refused
+  // takes no place in the queue.)
+  const writes = plan.pushes.filter((p) => p.op !== 'delete' && !(p.op === 'create' && failedCreates.has(p.localId)));
+  plan.pushes = [...plan.pushes.filter((p) => p.op === 'delete'), ...writes.slice(0, MAX_WRITES)];
+  if (writes.length > MAX_WRITES) setTimeout(() => void syncMacCalendars(), 5000);
 
   let pushed = false;
   for (const p of plan.pushes) {
-    if (p.op === 'create' && failedCreates.has(p.localId)) continue;
     try {
       await push(p, plan.known);
       pushed = true;
@@ -139,7 +150,14 @@ async function once() {
       const msg = String((e as Error)?.message ?? e).slice(0, 160);
       const title = p.op === 'delete' ? 'an event' : `“${p.save.title}”`;
       useStore.getState().showToast(`Couldn’t ${p.op === 'delete' ? 'delete' : 'save'} ${title} in the Calendar app: ${msg}`, false);
-      if (p.op === 'save') plan.known[p.key] = p.fp; // next time the Calendar app's version comes back (no retry loop)
+      if (p.op === 'save') {
+        plan.known[p.key] = p.fp; // next time the Calendar app's version comes back (no retry loop)
+        // (its reminder too: one the Calendar app won't take — a read-only calendar's event — isn't sent again every round)
+        if (p.alert !== undefined) plan.known[`a:${p.key}`] = p.alert;
+      }
+      // refused (someone else's invitation, a read-only calendar): it's still in the Calendar app, so it comes back
+      // here at the next look — said once, rather than tried and refused again every two minutes
+      if (p.op === 'delete') delete plan.known[p.key];
       if (p.op === 'create') failedCreates.add(p.localId);
     }
   }
@@ -150,11 +168,26 @@ async function once() {
 async function push(p: Push, known: Record<string, string>) {
   if (p.op === 'delete') {
     await invoke('ek_delete', { ext: p.ext, occ: p.occ, calendar: p.calendar });
+    known[p.key] = goneMark(Date.now()); // (remembered as Worldline's own delete: an undo makes it again)
     return;
   }
   if (p.op === 'save') {
-    await invoke('ek_save', { event: p.save });
-    known[p.key] = p.fp;
+    const ext = await invoke<string | null>('ek_save', { event: p.save });
+    let key = p.key;
+    // The Calendar app gives a changed occurrence of a series an identifier of its own (it stops being the series'
+    // event) and says so in its answer. Worldline's event takes the new name. Left under the old one, the next look
+    // found "its" event gone from the Mac and an unknown one in its place: the event you had just changed was swapped
+    // for a copy — its card closed, and its reminder setting and travel time were lost.
+    if (typeof ext === 'string' && ext && p.save.ext && ext !== p.save.ext) {
+      const st = useStore.getState();
+      const mine = st.events.find((e) => e.ext && keyOf(e.ext) === p.key);
+      key = keyOf({ id: ext, occ: p.save.occ ?? 0 });
+      if (mine) st.applySynced({ events: st.events.map((e) => (e === mine ? { ...mine, ext: { ...mine.ext!, id: ext } } : e)) });
+      delete known[p.key];
+      delete known[`a:${p.key}`];
+    }
+    known[key] = p.fp;
+    if (p.alert !== undefined) known[`a:${key}`] = p.alert;
     return;
   }
   // new: create it, then tie Worldline's event to it (a repeating one: its occurrences come back on their own)
@@ -163,12 +196,27 @@ async function push(p: Push, known: Record<string, string>) {
   const local = st.events.find((e) => e.id === p.localId);
   if (!local) return;
   if (p.repeating) {
-    st.applySynced({ events: st.events.filter((e) => e.id !== p.localId && e.seriesId !== p.localId) });
+    // The series is in the Calendar app now, every occurrence as the rule makes it. The days skipped here are deleted
+    // there, and the occurrences changed here are saved over theirs — before Worldline's own copies go (the Mac's
+    // occurrences replace them at the next look). One that fails stays as the rule made it.
+    const day = (t: number) => (local.allDay ? decodeDay(t) : t); // (all-day: stored as dates; the Mac names them by local midnight)
+    for (const x of local.exdates ?? []) {
+      if (st.events.some((e) => e.seriesId === p.localId && e.originalStart === x)) continue; // (changed, not skipped: below)
+      await invoke('ek_delete', { ext, occ: day(x), calendar: p.save.calendar }).catch(() => undefined);
+    }
+    for (const e of st.events) {
+      if (e.seriesId !== p.localId || e.originalStart === undefined) continue;
+      const save = { ...toSave({ ...e, recurrence: undefined, ext: undefined }, p.save.calendar, decodeEvent), ext, occ: day(e.originalStart) };
+      await invoke('ek_save', { event: save }).catch(() => undefined);
+    }
+    const now = useStore.getState();
+    now.applySynced({ events: now.events.filter((e) => e.id !== p.localId && e.seriesId !== p.localId) });
     return;
   }
   const tied: CalEvent = { ...local, ext: { id: ext, occ: 0 } }; // (a one-off event: named by its identifier alone)
   st.applySynced({ events: st.events.map((e) => (e.id === p.localId ? tied : e)) });
-  known[keyOf(tied.ext!)] = fingerprint(tied);
+  // (what was sent — not what's here now: an edit made while the Mac was saving is still "changed in Worldline" next round)
+  known[keyOf(tied.ext!)] = p.fp;
 }
 
 let started = false;
@@ -183,7 +231,7 @@ export function runMacCalendars() {
   let t: ReturnType<typeof setTimeout> | undefined;
   useStore.subscribe((s, p) => {
     if (s.events === p.events && s.calendars === p.calendars) return;
-    if (!s.calendars.some((c) => c.mac)) return;
+    if (!s.calendars.some((c) => c.mac) && !p.calendars.some((c) => c.mac)) return;
     clearTimeout(t);
     t = setTimeout(() => void syncMacCalendars(), 1500);
   });

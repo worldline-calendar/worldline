@@ -8,13 +8,13 @@
 //   5. cancelled ones are dropped, a later "7:30 it is" replaces an earlier "7?", the same thing twice is kept once
 import { addDays, startOfDay } from 'date-fns';
 import * as chrono from 'chrono-node';
-import type { CalendarSource } from '../data/types';
+import type { CalEvent, CalendarSource, Recurrence } from '../data/types';
 import { parseQuick, type Parsed } from './quickparse';
 import { guessKind } from './tasks';
 import { parseIcs } from './ics';
 import { parseItinerary, parseRides, type FlightInfo } from './flights';
 import { parseCar, parseHotel, type TravelMode } from './travel';
-import { decodeEvent } from './recurrence';
+import { encodeEvent, occurrences, splitOccurrenceId } from './recurrence';
 
 export type ExtractKind = 'event' | 'deadline' | 'task';
 export interface Proposal {
@@ -31,6 +31,8 @@ export interface Proposal {
   flight?: FlightInfo; // a flight from a booking: shown on its airports' clocks, with its countdown and reminders
   url?: string;
   notes?: string;
+  /** A series from a calendar file: the dates its rule gives that the file skips (occurrence keys). */
+  exdates?: number[];
 }
 export interface Extraction {
   proposals: Proposal[];
@@ -39,15 +41,57 @@ export interface Extraction {
 }
 
 const MAX_TEXT = 200_000;
+const MAX_DATES = 40; // of one series that can't be written as a rule, offered one by one
 const DAY = 86_400_000;
 
 // ---------------------------------------------------------------- what isn't the message
 const HEADER = /^\s*(?:from|to|cc|bcc|sent|date|reply-to|received|message-id|importance|attachments?)\s*:/i;
 const SIGNOFF = /^\s*(?:best|best regards|regards|kind regards|warm regards|thanks|thank you|many thanks|cheers|sincerely|yours|all the best|talk soon|-- ?)\s*[,!.]?\s*$/i;
-const QUOTED = /^\s*>|^\s*On .{5,120}wrote:\s*$|^-{2,}\s*(?:original message|forwarded message)\s*-{2,}/i;
+const QUOTED = /^\s*>|^\s*On .{5,120}wrote:\s*$|^-{2,}\s*original message\s*-{2,}/i;
+const FORWARDED = /^\s*-{2,}\s*forwarded message\s*-{2,}\s*$|^\s*begin forwarded message:\s*$/i;
+const ORIGINAL = /^\s*-{2,}\s*original message\s*-{2,}\s*$/i;
+const LINE_MAX = 2000;
 const FOOTER = /©|\bcopyright\b|\bunsubscribe\b|\ball rights reserved\b|\bprivacy policy\b|\bview (?:this|in) (?:email|browser)\b/i;
-// "Maya Chen  2:14 PM", "[10:42] Sam", a receipt's "11/22/2026 14:31": when a message was written, not a plan
-const CHAT_STAMP = /^\s*(?:[A-Z][\w.'-]*(?:\s[A-Z][\w.'-]*){0,3}\s+(?:\d{1,2}:\d{2}\s?(?:[ap]\.?m\.?)?|yesterday|today)\s*$|\[?\d{1,2}:\d{2}(?:\s?[ap]m)?\]\s*[A-Z][\w.'-]*(?:\s[A-Z][\w.'-]*)?\s*$)|\b\d{1,2}\/\d{1,2}\/\d{2,4}\s+\d{1,2}:\d{2}(?::\d{2})?\s*$|\btracking\s*(?:#|no\.?|number)?:?\s*[\d ]{10,}/i;
+// "Maya Chen  2:14 PM", "[10:42] Sam", a receipt's "11/22/2026 14:31": when a message was written, not a plan.
+// A name is capitalised words and holds no day or date ("Dinner Friday 7:30pm" is a plan), and a name with a time is a
+// stamp only above the message it stamps (`stamp`, below). These patterns were one, case-blind: any line of up to four
+// words and a time — "Dentist tomorrow 3:30 pm" — was thrown away, and so was any line ending in "1/8/2027 09:30".
+const DATE_WORD = /^(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs?|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|today|tomorrow|tonight|yesterday|noon|midnight|next|this)\.?$/i;
+const NAME_STAMP = /^\s*([A-Z][\w.'-]*(?:\s[A-Z][\w.'-]*){0,3})\s+(?:\d{1,2}:\d{2}\s?(?:[aApP]\.?[mM]\.?)?|[Yy]esterday|[Tt]oday)\s*$/;
+const BRACKET_STAMP = /^\s*\[?\d{1,2}:\d{2}(?:\s?[aApP][mM])?\]\s*[A-Z][\w.'-]*(?:\s[A-Z][\w.'-]*)?\s*$/;
+// (a receipt's: the line itself, one with seconds, or set off from a shop's name — "LOBLAWS #1023  — 11/22/2026 14:31")
+const RECEIPT_STAMP = /^\s*(?:[\w ]{0,24}:\s*)?\d{1,2}\/\d{1,2}\/\d{2,4}\s+\d{1,2}:\d{2}:\d{2}\s*$|(?:^|\s[—–|-]|\s{2,})\s*\d{1,2}\/\d{1,2}\/\d{2,4}\s+\d{1,2}:\d{2}\s*$|\btracking\s*(?:#|no\.?|number)?:?\s*[\d ]{10,}/i;
+/** A line shaped like a chat's "Name 2:14 PM": the name and the minutes past the hour — or null. */
+function nameStamp(s: string) {
+  const m = NAME_STAMP.exec(s);
+  if (!m || m[1].split(/\s+/).some((w) => DATE_WORD.test(w))) return null;
+  const min = /:(\d{2})/.exec(s.slice(m[1].length));
+  return { name: m[1].toLowerCase(), minutes: min ? +min[1] : null };
+}
+/** Is this line only a stamp (who wrote the next line, and when)? `next`: the line after it; `chat`: is the text a
+ *  chat log (`isChat`)?
+ *  "Group Meeting 2:30 PM" over "MP 2318" has the same shape as "Maya Chen 2:14 PM" over her message. What tells a
+ *  chat's stamp from a plan: it stands over a message (never over another line of its kind — "Dentist 3:30 pm" /
+ *  "Haircut 5:00 pm" are two plans), in a text where somebody writes twice or a stamp shows a minute nothing is ever
+ *  scheduled at (2:14). */
+function stamp(s: string, next: string | undefined, chat: boolean) {
+  if (BRACKET_STAMP.test(s)) return true;
+  // ("When:  12/18/2026 14:00" — a label, padded as mail programs pad it — is the appointment, not a receipt's stamp)
+  if (RECEIPT_STAMP.test(s)) return !/^\s*[^:\d]{1,40}:\s+\d{1,2}\/\d{1,2}\/\d{2,4}\s+\d{1,2}:\d{2}\s*$/.test(s);
+  return chat && !!nameStamp(s) && !!next?.trim() && !nameStamp(next);
+}
+function isChat(lines: string[]) {
+  const names = new Map<string, number>();
+  let odd = false;
+  for (const [n, l] of lines.entries()) {
+    const m = l.length < 80 ? nameStamp(l.replace(/\r$/, '')) : null;
+    const next = lines[n + 1]?.replace(/\r$/, '');
+    if (!m || !next?.trim() || nameStamp(next)) continue;
+    names.set(m.name, (names.get(m.name) ?? 0) + 1);
+    if (m.minutes !== null && m.minutes % 5 !== 0) odd = true;
+  }
+  return odd || [...names.values()].some((n) => n > 1);
+}
 // "Returns accepted within 30 days", "valid for 12 months", "allow 5–7 business days": a rule, not an appointment
 const POLICY = /\b(?:within|for up to|up to|allow|takes?|valid for|expires? in|after)\s+\d+(?:\s*[-–]\s*\d+)?\s+(?:business\s+|working\s+|calendar\s+)?(?:days?|weeks?|months?|hours?)\b(?!\s+(?:from now|before))|\b(?:returns?|refunds?|exchanges?)\s+(?:are\s+)?(?:accepted|available|policy)\b/i;
 const CANCELLED = /\b(?:cancel+ed|called off|postponed|no longer|won'?t be happening|is off\b|scrapped)\b/i;
@@ -65,7 +109,7 @@ function joinWrapped(lines: { s: string; at: number }[]) {
     const prev = out[out.length - 1];
     const cont = prev && prev.s.trim() && l.s.trim() && !/[.!?:;]\s*$/.test(prev.s) && !KEY.test(l.s) && !/^\s*[-•*·–]|^\s*\d{1,2}[.)]\s/.test(l.s) &&
       (/^\s*[a-z(]/.test(l.s) || /^\s*(?:from|at|until|to|and|in|on)\b/i.test(l.s) || (prev.s.length > 45 && /^\s*\d/.test(l.s)));
-    if (cont) prev.s = `${prev.s.replace(/\s+$/, '')} ${l.s.trim()}`;
+    if (cont) prev.s = `${prev.s.trimEnd()} ${l.s.trim()}`;
     else out.push({ ...l });
   }
   return out;
@@ -74,15 +118,25 @@ function rawLines(text: string) {
   const lines: { s: string; at: number }[] = [];
   let at = 0, signed = false, quoted = false;
   let inHeader = /^\s*(?:from|to|sent|date|subject)\s*:/i.test(text);
-  for (const raw of text.split('\n')) {
-    const s = raw.replace(/\r$/, '');
+  const all = text.split('\n');
+  const chat = isChat(all);
+  for (const [n, raw] of all.entries()) {
+    // (a line thousands of characters long — a picture as data, a run of spaces — is no sentence about a plan, and
+    // reading it as one took the sentence patterns many seconds)
+    const s = raw.length > LINE_MAX ? raw.slice(0, LINE_MAX).replace(/\s{50,}/g, (m) => m.slice(0, 50)).replace(/\r$/, '') : raw.replace(/\r$/, '');
     const here = at;
     at += raw.length + 1;
+    // A forwarded message is the message: what follows the marker is read (its own From/To/Date lines are headers).
+    // "Original Message" is a quoted reply only under a reply — with nothing above it, it's a forward too.
+    if (FORWARDED.test(s) || (ORIGINAL.test(s) && !lines.some((l) => l.s.trim()))) {
+      inHeader = true;
+      continue;
+    }
     if (QUOTED.test(s)) quoted = true;
     if (quoted || signed) continue;
     if (SIGNOFF.test(s)) { signed = lines.length > 0; continue; }
     // (header lines only at the top of an email: "Date: December 2" further down is the appointment)
-    if ((inHeader && HEADER.test(s)) || FOOTER.test(s) || CHAT_STAMP.test(s)) continue;
+    if ((inHeader && HEADER.test(s)) || FOOTER.test(s) || stamp(s, all[n + 1], chat)) continue;
     if (!s.trim()) inHeader = false;
     lines.push({ s, at: here });
   }
@@ -92,9 +146,12 @@ function rawLines(text: string) {
 /** The document's own date: "Sent: Monday, November 23, 2026 9:12 AM", "Date: 2026-11-20" — else now. */
 export function documentDate(text: string, now: Date) {
   // (only in an email's header — "Date: December 2" in a confirmation is the appointment, not when it was sent)
+  // (a forwarded message: when the message inside was sent — its "tomorrow" counts from then, not from the forward)
+  const fwd = /^\s*-{2,}\s*(?:forwarded message|original message)\s*-{2,}\s*$|^\s*begin forwarded message:\s*$/im.exec(text.slice(0, 8000));
+  const inner = fwd ? /^\s*(?:sent|date)\s*:\s*(.+)$/im.exec(text.slice(fwd.index).split('\n').slice(0, 12).join('\n')) : null;
   const head = text.split('\n').slice(0, 15).join('\n');
-  if (!/^\s*(?:from|to)\s*:/im.test(head)) return now;
-  const m = /^\s*(?:sent|date)\s*:\s*(.+)$/im.exec(head);
+  if (!inner && !/^\s*(?:from|to)\s*:/im.test(head)) return now;
+  const m = inner ?? /^\s*(?:sent|date)\s*:\s*(.+)$/im.exec(head);
   const d = m ? chrono.parseDate(m[1], now) : null;
   return d && Math.abs(d.getTime() - now.getTime()) < 400 * DAY ? d : now;
 }
@@ -107,19 +164,64 @@ function subjectOf(text: string) {
   return first && !/[.!?:]$/.test(first) && first.split(/\s+/).length <= 9 ? first : undefined;
 }
 
-/** RRULE of a dropped VEVENT, as the app's rule (the common parts: FREQ, INTERVAL, BYDAY, UNTIL). */
-function icsRule(text: string) {
+/** RRULE of a dropped VEVENT, as the app's rule — a guess at it: the caller keeps it only if it gives exactly the
+ *  dates the file's own reader (lib/ics.ts) found. `last`: the series' last occurrence in the file (as shown), which
+ *  is where a rule that says "COUNT=4" ends. */
+function icsRule(text: string, last?: CalEvent): Recurrence | undefined {
   const m = /^RRULE:(.+)$/im.exec(text);
   if (!m) return undefined;
   const kv = Object.fromEntries(m[1].trim().split(';').map((x) => x.split('=') as [string, string]));
-  const freq = ({ DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' } as const)[kv.FREQ as 'DAILY'];
+  let freq = ({ DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' } as const)[kv.FREQ as 'DAILY'] as Recurrence['freq'] | undefined;
   if (!freq) return undefined;
   const codes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
-  const byDay = kv.BYDAY ? kv.BYDAY.split(',').map((d) => codes.indexOf(d.slice(-2))).filter((d) => d >= 0) : undefined;
-  // UNTIL kept (a series that ends, ends); COUNT is left to the occurrences the file lists
+  const days = (kv.BYDAY ?? '').split(',').map((d) => /^([+-]?\d)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(d.trim())).filter((x): x is RegExpExecArray => !!x).map((x) => ({ n: x[1] ? +x[1] : 0, d: codes.indexOf(x[2]) }));
+  const rule: Recurrence = { freq, interval: Math.max(1, +(kv.INTERVAL ?? 1) || 1) };
+  // "every day, Monday to Friday" is the app's weekly rule on those days
+  if (freq === 'daily' && days.length && rule.interval === 1) freq = rule.freq = 'weekly';
+  if (freq === 'weekly' && days.length) rule.byDay = [...new Set(days.map((x) => x.d))];
+  if (freq === 'monthly') {
+    // "the first Tuesday" (BYDAY=1TU, or BYDAY=TU;BYSETPOS=1), "the 2nd and 4th Monday", "the 1st and 15th"
+    const which = days.some((x) => x.n) ? days.map((x) => x.n) : (kv.BYSETPOS ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n !== 0);
+    if (days.length && which.length && new Set(days.map((x) => x.d)).size === 1) {
+      rule.byDay = [days[0].d];
+      if (which.length === 1) rule.nth = which[0];
+      else rule.nths = which;
+    } else if (kv.BYMONTHDAY) rule.byMonthDay = kv.BYMONTHDAY.split(',').map(Number).filter((n) => Number.isInteger(n) && n !== 0);
+  }
   const u = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(kv.UNTIL ?? '');
-  const until = u ? (u[7] ? Date.UTC(+u[1], +u[2] - 1, +u[3], +u[4], +u[5], +u[6]) : new Date(+u[1], +u[2] - 1, +u[3], u[4] ? +u[4] : 23, u[5] ? +u[5] : 59).getTime()) : undefined;
-  return { freq, interval: Math.max(1, +(kv.INTERVAL ?? 1) || 1), ...(byDay?.length && (freq as string) === 'weekly' ? { byDay } : {}), ...(until ? { until } : {}) };
+  if (u) rule.until = u[7] ? Date.UTC(+u[1], +u[2] - 1, +u[3], +u[4], +u[5], +u[6]) : new Date(+u[1], +u[2] - 1, +u[3], u[4] ? +u[4] : 23, u[5] ? +u[5] : 59).getTime();
+  else if (kv.COUNT && last) rule.until = last.allDay ? new Date(new Date(last.start).getFullYear(), new Date(last.start).getMonth(), new Date(last.start).getDate(), 23, 59).getTime() : last.start;
+  return rule;
+}
+
+/** Does `rule`, started on the series' first date, give the dates the file lists? Returns the dates it gives that the
+ *  file doesn't (skipped ones — EXDATE, or an occurrence changed into an event of its own): the series skips them.
+ *  Null: it isn't that series (a date of the file's is missing, or too many would have to be skipped). */
+const MAX_SKIPS = 60;
+const isZone = (z: string) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: z });
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** Does `rule`, started at the group's first occurrence, give the file's dates? → the dates to skip, and the
+ *  occurrences to offer apart (the ones the file itself moved off the rule: `changed`) — or null.
+ *  (parseIcs hands events back as shown — all-day ones at local midnights. They are not decoded again here: beyond
+ *  UTC+12 that second conversion put every all-day event of a dropped file on the day before.) */
+function ruleFits(group: CalEvent[], changed: Set<CalEvent> | undefined, rule: Recurrence, to: number, zone?: string): { skip: number[]; apart: CalEvent[]; first: CalEvent } | null {
+  const plain = group.filter((e) => !changed?.has(e));
+  if (plain.length < 2) return null;
+  const first = plain[0];
+  const got = occurrences({ ...encodeEvent(first), id: 'drop-series', recurrence: rule, ...(zone ? { timeZone: zone } : {}) }, first.start, to).filter((o) => o.start < to);
+  const have = new Set(got.map((o) => o.start));
+  for (const e of plain) if (e.start < to && !have.has(e.start)) return null;
+  // (a changed occurrence that still stands where the rule puts it — a new room, say — is one of the series)
+  const want = new Set(group.filter((e) => !changed?.has(e) || have.has(e.start)).map((e) => e.start));
+  const extra = got.filter((o) => !want.has(o.start));
+  if (extra.length > MAX_SKIPS) return null;
+  return { skip: extra.map((o) => splitOccurrenceId(o.id).start), apart: group.filter((e) => changed?.has(e) && !have.has(e.start)), first };
 }
 
 /** Written dates made plain for the reader: a weekday in front of a full date goes ("Thursday, December 10", "Thu 17
@@ -173,7 +275,9 @@ function units(text: string): Unit[] {
   for (const { s: line, at } of lines) {
     // a chat line: "[11/23, 9:52 PM] Priya: dinner thursday" — the stamp is when it was sent, the name who said it
     // (links hidden from the reader — a Zoom ID is all digits — and kept for the event: attachLinks)
-    const raw = line.replace(URL_RE, (m) => ' '.repeat(m.length)).replace(/^\s*\[[^\]]{3,30}\]\s*/, (m) => ' '.repeat(m.length)).replace(/^(\s*)([A-Z][a-zA-Z .'-]{0,20}?(?:\s*\p{Extended_Pictographic})?)\s*:\s+(?=\S)/u, (m, sp: string, who: string) => (/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|today|tomorrow|tonight)[a-z]*\b/i.test(who) ? m : sp + ' '.repeat(m.length - sp.length)));
+    // ("2pm...then reception": a run of dots is a pause, written as one character so the sentence isn't cut there —
+    // cut, the words before the dots were in no sentence at all, and the next began with a dot)
+    const raw = line.replace(URL_RE, (m) => ' '.repeat(m.length)).replace(/\.{2,}/g, (m) => `…${' '.repeat(m.length - 1)}`).replace(/^\s*\[[^\]]{3,30}\]\s*/, (m) => ' '.repeat(m.length)).replace(/^(\s*)([A-Z][a-zA-Z .'-]{0,20}?(?:\s*\p{Extended_Pictographic})?)\s*:\s+(?=\S)/u, (m, sp: string, who: string, at: number, all: string) => (/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|today|tomorrow|tonight)[a-z]*\b/i.test(who) || KEY_WORD.test(who.trim()) || isLabel(who, all.slice(at + m.length)) || onlyWhen(all.slice(at + m.length)) ? m : sp + ' '.repeat(m.length - sp.length)));
     const s = plainDates(raw);
     const kv = KEY.exec(s);
     if (kv) {
@@ -193,8 +297,8 @@ function units(text: string): Unit[] {
     // a line may hold several sentences; each is a unit (bullets and "Date: thing" newsletter lines too)
     const re = /[^.!?\n—]+?(?:[.!?]+(?=\s|$)|\s+—\s+|\s+-{1,2}\s+(?=[a-z])|$)/gi;
     // (split the line as written, so a unit's span is where it really sits; then make each piece plain)
-    for (const m of raw.matchAll(re)) {
-      const t = plainDates(m[0]).trim();
+    for (const m of innerDots(raw).matchAll(re)) {
+      const t = plainDates(m[0].replaceAll(DOT, '.')).trim();
       if (t.length < 4) continue;
       out.push({ s: t.replace(/^(?:[-•*·–]+\s*|\d{1,2}[.)]\s+)/, ''), from: at + m.index!, to: at + m.index! + m[0].length, heading });
     }
@@ -203,16 +307,92 @@ function units(text: string): Unit[] {
   return out;
 }
 
-const hasWhen = (s: string, now: Date) => chrono.parse(s, now, { forwardDate: true }).some((r) => r.start.isCertain('day') || r.start.isCertain('weekday') || r.start.isCertain('hour'));
+// A full stop that doesn't end a sentence, hidden from the splitter above (one character for one, so every offset
+// holds): inside a word or number ("p.m.", "3.30pm", "ctap.example.ca", "v2.1"), and after an abbreviation that
+// carries on ("Dec. 18", "Thurs. at 3", "Dr. Lee", "St. Michael's", "9:15 a.m. at…"). Taken for sentence ends, the
+// first kind left the words before it in no sentence at all — "The talk is Thursday at 3 p.m." was read as nothing —
+// and the second cut the date from its event ("…on Dec." / "18 at 2 pm": an event called "18", today).
+const DOT = '\u2024';
+const MONTH_ABBR = 'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec';
+const DAY_NAME = '(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)';
+const MONTH_NAME = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+const ZONE_ABBR = '(?:[ECMPA][SD]?T|H[SD]T|AK[SD]T|N[SD]T|UTC|GMT|BST|CES?T|EES?T|WES?T|IST|JST|KST|SGT|HKT|A[ECW][SD]T|NZ[SD]T)';
+const INNER_DOTS: RegExp[] = [
+  /\.(?=[^\s.!?])/g, // (inside a word or a number, or before a comma or a bracket: only one before a space can end a sentence)
+  new RegExp(`(?<=\\b(?:${MONTH_ABBR}))\\.(?=\\s+\\d)`, 'gi'), // "Dec. 18"
+  // "Thurs. at 3", "Fri. Dec 18" (what follows in lower case, a number or a month: "…where I sat. Then" is two sentences)
+  /(?<=\b(?:[Mm]on|[Tt]ues?|[Ww]ed|[Tt]hu(?:rs?)?|[Ff]ri|[Ss]at|[Ss]un))\.(?=,?\s+(?:[a-z\d]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)))/g,
+  // "Dr. Lee" — as written, with its capital: "the delay is 5 ms. The talk…" is two sentences
+  /(?<=\b(?:Dr|Prof|Mr|Mrs|Ms|Mx))\.(?=\s+\S)/g,
+  /(?<=\b(?:vs|approx|e\u2024g|i\u2024e))\.(?=\s+\S)/gi,
+  // an address carries on in lower case, a number or a compass point ("Bloor St. W"); "1080 Bathurst St. Please bring…" doesn't
+  /(?<=\b(?:St|Ave|Blvd|Rd|Rm|Bldg|Apt|Ste|Dept|Univ))\.(?=\s+(?:[a-z\d#]|[NSEW]\b))/g,
+  /(?<!\d\s+[\w'’-]+\s+)(?<=\bSt)\.(?=\s+[A-Z][a-z])/g, // a saint: "St. Michael’s" (no street number before it)
+  /(?<=\bNo)\.(?=\s+\d)/g, // "No. 5"
+  // "9:15 a.m. at 123 Bloor" — and the time before its day, as formal email has it: "at 3 p.m. Thursday", "at 3 p.m.
+  // Dec. 17", "at 9 a.m. EST". (Cut there, the first half was a time with no day — a ticked event today — and the
+  // second a day with no time.) "…at 2 P.M. Bring your laptop." is still two.
+  new RegExp(`(?<=\\b[aApP]\u2024?[mM])\\.(?=,?\\s+(?:[a-z\\d(]|${DAY_NAME}\\b|${MONTH_NAME}[.\u2024]?\\s+\\d|${ZONE_ABBR}\\b))`, 'g'),
+];
+// An initial: "Mary J. Blige", "J. R. Smith", "Regards, J. Smith". One capital before a full stop is also how a
+// sentence ends after "section A", "Room B", "Bloor St. W" — so it is an initial only after a name-like word (not one
+// of the words a letter labels), another initial, a comma, or at the start of the line.
+const LETTERED = /^(?:room|rm|section|sec|plan|building|bldg|hall|gate|terminal|platform|group|lab|part|appendix|option|level|floor|block|unit|suite|wing|lot|row|door|vitamin|grade|class|type|phase|zone|track|table|figure|fig|exhibit|schedule|form|studio|theatre|theater|lecture|tutorial|panel|session|team|stream|version|model|series|exit|entrance|pier|dock|bay|stage|court|field|pool|tower|pod|ward|parking|garage|line|route|vitamins?)$/i;
+const INITIAL = /(?<=(?:^|[\s(])[A-Z])\.(?=\s+[A-Z][a-z])/g;
+function isInitial(s: string, dot: number) {
+  const before = s.slice(0, dot - 1);
+  if (!before.trim()) return true;
+  const prev = /(\S+)\s+$/.exec(before)?.[1];
+  if (!prev) return /\($/.test(before);
+  if (/[,;:]$/.test(prev)) return true;
+  if (/^[A-Z][.\u2024]$/.test(prev)) return true;
+  return /^[A-Z][a-z'’-]+$/.test(prev) && !LETTERED.test(prev);
+}
+const innerDots = (s: string) => INNER_DOTS.reduce((t, re) => t.replace(re, DOT), s).replace(INITIAL, (m, at: number, all: string) => (isInitial(all, at) ? DOT : m));
+
+// "by Friday", "by Dec 18", "by 5pm", "by the 18th", "by end of day" — a deadline. Whole day and month words only:
+// by their first three letters, "by Mark", "by Maria", "by Jane", "by Julian", "by Sunil" and "by Decker" were all
+// deadlines, and so was "by 3 students".
+const BY_DAY = 'mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?';
+const BY_MONTH = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+const BY_WHEN = new RegExp(
+  `\\bby\\s+(?:the\\s+)?(?:end\\b|close\\b|eod\\b|cob\\b|noon\\b|midnight\\b|tonight\\b|today\\b|tomorrow\\b|next\\b|this\\b` +
+    `|\\d{1,2}(?::\\d\\d)?\\s*[ap]\\.?m\\b|\\d{1,2}:\\d\\d|\\d{1,2}[/.-]\\d{1,2}\\b|\\d{4}-\\d\\d|\\d{1,2}(?:st|nd|rd|th)\\b` +
+    `|\\d{1,2}(?=\\s*(?:$|[,.;!?)]|on\\b|this\\b|next\\b|tomorrow\\b|today\\b|tonight\\b|(?:${BY_DAY}|${BY_MONTH})\\b))` +
+    `|(?:${BY_DAY})\\b\\.?(?!\\s+[A-Z][a-z]+\\b(?<!\\b(?:${DAY_NAME}|${MONTH_NAME})))` +
+    `|(?:${BY_MONTH})\\b\\.?(?=\\s+\\d|\\s*$|\\s*[,.;!?)]))`,
+  'i',
+);
+/** Nothing but a day and an hour: "Thursday 3pm", "Tomorrow", "Dec 18, 2:30 – 4 pm". After "Committee Meeting:" it
+ *  means the words before the colon are the only name the thing has (as a speaker's name they were thrown away, and
+ *  the event was called "Thursday 3pm"); alone on a line it is the day of the lines under it. */
+const WHEN_WORDS = /\b(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b\.?|\b(?:today|tomorrow|tonight|noon|midnight|this|next|week|morning|afternoon|evening|at|on|from|to|until|the|of|and)\b|\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b\.?)?|\b(?:19|20)\d\d\b/gi;
+const onlyWhen = (s: string) => /[a-z\d]/i.test(s) && !/[a-z\d]/i.test(s.replace(/\b[A-Z]{2,4}\b/g, '').replace(WHEN_WORDS, ''));
+// (the words a block is labelled with — KEY, below — are not somebody speaking either)
+const KEY_WORD = /^(?:when|date|time|where|location|venue|place|room|what|event|title|deadline|due|rsvp)$/i;
+/** "Pre-proposal webinar: Wednesday, December 9, 1:00 pm" — what stands before the colon is the thing, not who is
+ *  speaking: it isn't written like a name (each word capitalised), and a day or an hour follows it directly. */
+const isLabel = (who: string, rest: string) =>
+  !/^[A-Z][a-zA-Z.'-]*(?:\s+[A-Z][a-zA-Z.'-]*){0,2}(?:\s*\p{Extended_Pictographic})?$/u.test(who.trim()) &&
+  /^(?:(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|today\b|tomorrow\b|tonight\b|next\b|this\b|\d)/i.test(rest);
+const hasWhen = (s: string, now: Date) => chrono.parse(s, now, { forwardDate: true }).some((r) => r.start.isCertain('day') || r.start.isCertain('weekday') || r.start.isCertain('hour')) || /\b(?:by|on|before|until)\s+the\s+\d{1,2}(?:st|nd|rd|th)\b/i.test(s); // ("reply by the 18th")
 const GENERIC = /^(?:it|this|that|we|let'?s|meet|the meeting|meeting|event|new event|untitled|please|reminder|note|join(?: the)? meeting|join (?:on|with) (?:zoom|teams)|alternatively|add to calendar)$|\|.*\|/i;
 
 /** A short, natural title for what a sentence describes, when the reader's own is a whole clause. */
 function tidyTitle(title: string, unit: Unit, subject?: string, preferSubject = false) {
   let t = (unit.what ?? title).trim();
+  // "Running late… see you" (at 6:30): the clause the time belongs to names the thing — the last one, unless that is
+  // only a question about it ("dinner friday at 7… does that work?")
+  if (t.includes('…')) {
+    const parts = t.split('…').map((x) => x.replace(/^[\s,.;:!?-]+|[\s,.;:!?-]+$/g, '')).filter(Boolean);
+    const tail = /^(?:does|do|did|is|are|will|would|can|could|should|ok(?:ay)?|right|yes|no|let me know|thoughts|sounds?|works?|if|or)\b/i;
+    t = parts.filter((x) => !tail.test(x)).pop() ?? parts[0] ?? '';
+  }
   t = t.replace(/^(?:please\s+)?(?:note|reminder|fyi|just a reminder)\s*(?:that|:)?\s*/i, '')
     .replace(/^(?:we(?:'re| are| will| ?'ll)?|i(?:'m| am| will| ?'ll)?|you(?:'re| are)?|let'?s|can we|could we|shall we|our)\s+(?:have\s+(?:a|an|the|our)\s+|be\s+having\s+(?:a|an|the|our)\s+|meet(?:ing)?\s*(?:for|to)?\s*|do\s+|hold\s+(?:a|an|the|our)\s+)?/i, '')
     .replace(/^(?:(?:you(?:'re| are)\s+)?(?:cordially\s+)?invited\s+to|join us (?:for|at)|please join us (?:for|at)|we invite you to|welcome to)\s+/i, '')
     .replace(/^(?:the|a|an|our|your)\s+/i, '')
+    .replace(/\s*\(\s*\d+(?:\.\d+)?\s*(?:h|hrs?|hours?|mins?|minutes?)\s*\)/gi, '') // ("(1.5 h)": how long, not what)
     .replace(/\s*,?\s*\b(?:room|rm)\s+[\w-]+\s*$/i, '')
     .replace(/(?:\s+(?:on|at|in|from|by))+\s*[,;]?\s*$/i, '')
     .replace(/\s+(?:is|are|will be|has been|have been|was)\s*(?:on|scheduled|set|planned|booked)?\s*(?:for)?\s*$/i, '')
@@ -251,22 +431,53 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
   // 1. whole formats
   if (/BEGIN:VEVENT/i.test(text)) {
     const cal = parseIcs(text, 'drop', now.getTime() - 30 * DAY, now.getTime() + 800 * DAY);
-    // (a repeating event comes back as its occurrences: one proposal per series, the first one, with its rule)
-    // (each VEVENT's own rule: a weekly class beside a one-off party leaves the party one-off)
-    const rules = new Map<string, ReturnType<typeof icsRule>>();
-    for (const block of text.split(/BEGIN:VEVENT/i).slice(1)) {
-      const title = /^SUMMARY[^:\r\n]*:(.*)$/im.exec(block)?.[1].trim().replace(/\\([,;\\])/g, '$1').replace(/\\n/gi, ' ');
-      if (title !== undefined) rules.set(title, icsRule(block.split(/END:VEVENT/i)[0]));
+    // A repeating event comes back as its occurrences. One proposal per series — its first date, with its rule — when
+    // a rule of the app's gives exactly those dates (less the ones to skip); else its dates one by one. (The rule
+    // used to be read here on its own, in part: "4 times" repeated for ever, "the first Tuesday" became "the 5th",
+    // a weekday-only rule ran through weekends, and skipped dates were back.)
+    const groups = new Map<string, CalEvent[]>(); // (one per series: the occurrences' ids share its part)
+    for (const e of cal.events.sort((a, b) => a.start - b.start)) {
+      const k = e.id.split('~').slice(0, 2).join('~');
+      groups.set(k, [...(groups.get(k) ?? []), e]);
     }
-    const ruleOf = (title: string) => rules.get(title.trim());
-    const seen = new Set<string>();
-    const firsts = cal.events.sort((a, b) => a.start - b.start).filter((e) => { const k = e.title + '|' + (ruleOf(e.title) ? '' : e.start); if (seen.has(k)) return false; seen.add(k); return true; });
-    const proposals: Proposal[] = firsts.map((raw) => {
-      const e = decodeEvent(raw);
-      const parsed: Parsed = { title: e.title, start: e.start, end: e.end, allDay: e.allDay, location: e.location, hasDate: true, hasDay: true, hasTime: !e.allDay, timeFromWords: false, hasEnd: true, recurrence: ruleOf(e.title) ?? e.recurrence };
+    const until = now.getTime() + 798 * DAY; // (compared short of the far edge, where the two readers may round differently)
+    const proposals: Proposal[] = [];
+    const propose = (e: CalEvent, recurrence?: Recurrence, skip?: number[], zone?: string) => {
+      const parsed: Parsed = { title: e.title, start: e.start, end: e.end, allDay: e.allDay, location: e.location, hasDate: true, hasDay: true, hasTime: !e.allDay, timeFromWords: false, hasEnd: true, recurrence, ...(zone ? { timeZone: zone } : {}) };
       const link = e.url ?? meetingLinks(e.notes ?? '')[0]?.url ?? e.location?.match(URL_RE)?.[0];
-      return { kind: 'event', parsed, from: 0, to: text.length, confidence: 1, why: 'calendar file (.ics)', ...(link ? { url: link } : {}), ...(e.notes?.trim() ? { notes: e.notes.trim().slice(0, 2000) } : {}) };
-    });
+      proposals.push({ kind: 'event', parsed, from: 0, to: text.length, confidence: 1, why: 'calendar file (.ics)', ...(skip?.length ? { exdates: skip } : {}), ...(link ? { url: link } : {}), ...(e.notes?.trim() ? { notes: e.notes.trim().slice(0, 2000) } : {}) });
+    };
+    for (const [key, g] of groups) {
+      // (the series' own rule, as parseIcs read it: by the file's UID, not by a title that may be wrapped, missing or
+      // shared with another series)
+      const info = g.length > 1 ? cal.series?.get(key) : undefined;
+      const rule = info ? icsRule(`RRULE:${info.rule}`, g[g.length - 1]) : undefined;
+      let series: (NonNullable<ReturnType<typeof ruleFits>> & { zone?: string }) | undefined;
+      // on this device's clock — or, where that drifts from the file's dates (another zone's daylight saving, a time
+      // given in UTC), on the clock the file names: the series then keeps to that one
+      if (rule)
+        for (const zone of [undefined, ...(info!.zone && !g[0].allDay && isZone(info!.zone) ? [info!.zone] : [])]) {
+          const fit = ruleFits(g, cal.changed, rule, until, zone);
+          if (fit) { series = { ...fit, zone }; break; }
+        }
+      if (series && rule) {
+        // A rule with parts the app's can't say ("only in term months", "in week 20") fits with the other dates
+        // skipped — but only as far as the file was read. Past that the skipped months would be back: it ends there.
+        if (series.skip.length && rule.until === undefined && /\bBY(?:MONTH|WEEKNO|YEARDAY|HOUR|MINUTE)=/i.test(info!.rule)) {
+          const last = g[g.length - 1];
+          rule.until = last.allDay ? new Date(new Date(last.start).getFullYear(), new Date(last.start).getMonth(), new Date(last.start).getDate(), 23, 59).getTime() : last.start;
+          skipped.push({ text: g[0].title, why: `read up to ${new Date(last.start).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })} — it repeats in a way Worldline can’t write in full, so the series ends there` });
+        }
+        propose(series.first, rule, series.skip, series.zone);
+        // (a meeting the file moved to another hour or day: the series skips that date, and the moved one stands apart)
+        for (const e of series.apart) propose(e);
+      } else if (info) {
+        // a rule there was, and no rule of the app's gives its dates: the first of them, one by one
+        for (const e of g.slice(0, MAX_DATES)) propose(e);
+        if (g.length > MAX_DATES) skipped.push({ text: g[0].title, why: `${g.length - MAX_DATES} more dates of it — it repeats in a way Worldline can’t write as one rule; subscribe to the calendar instead` });
+      } else for (const e of g) propose(e); // (events the file lists one by one are each offered, however many share a title)
+    }
+    proposals.sort((a, b) => a.parsed.start - b.parsed.start);
     return { proposals, skipped };
   }
   if (/\b(?:automatic reply|auto-?reply|out of (?:the )?office)\b/i.test(text.slice(0, 600)) || /\bterms (?:of service|and conditions)\b/i.test(text.slice(0, 800)))
@@ -302,6 +513,7 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
     proposals.push({ kind: 'event', parsed: { title: s.title, start: s.start, end: s.end, allDay: false, hasDate: true, hasDay: true, hasTime: true, timeFromWords: false, hasEnd: true, timeZone: s.zone, ...(s.place ? { location: s.place } : {}) }, from: 0, to: 0, confidence: 1, why: s.mode.startsWith('car') ? 'car rental' : 'hotel booking', travel: s.mode });
   const cancelledDays = new Set<number>();
   let lastEvent: Proposal | null = null;
+  const dayHeads = new Set<Proposal>(), usedHeads = new Set<Proposal>(), under = new Map<Proposal, Proposal>();
   for (const u of units(text)) {
     const s = u.s;
     const len = LENGTH.exec(s);
@@ -339,7 +551,7 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
       skipped.push({ text: s, why: 'cancelled' });
       continue;
     }
-    // a document's own title line ("CITA Seminar Series — Winter 2027", "Lab meeting notes — Mon Nov 23"): what it is, not an event in it
+    // a document's own title line ("CTAP Seminar Series — Winter 2027", "Lab meeting notes — Mon Nov 23"): what it is, not an event in it
     if (u.from < 200 && !/\d{1,2}(?::\d\d)?\s*(?:am|pm)\b|\d{1,2}:\d\d/i.test(s) && /\b(?:newsletter|digest|notes|minutes|schedule|calendar|series|agenda|update|bulletin|timetable|syllabus|key dates|important dates|upcoming dates)\b/i.test(s) && s.length < 90 && text.slice(0, u.from).split('\n').filter((l) => l.trim()).length <= 1) { skipped.push({ text: s, why: 'the document’s title' }); continue; }
     if (rota && /^\s*\S+\s+(?:off|rest|—)\s*$/i.test(s)) { skipped.push({ text: s, why: 'a day off' }); continue; }
     if (POLICY.test(s)) { skipped.push({ text: s, why: 'a policy, not a date' }); continue; }
@@ -347,15 +559,45 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
     // a sentence with two things ("dentist tue 9am and haircut thu 4"): each on its own
     if (rota && /\b(?:wk|week)\s+(?:of|starting|beginning|commencing)\b/i.test(s) && s.length < 60) continue; // (the schedule's own title)
     const parts = rota && isRota(s) ? [s.replace(/^(\s*\S+\s+)(?:[DNE]|day|night|eve)\s+/i, '$1')] : splitTwo(s, docNow);
-    for (const part of parts) {
+    for (const whole of parts) {
+      // "Workshop (1.5 h): Thursday 3pm" — how long it runs, in brackets: not a time ("in 1.5 h": today at 11:30)
+      const long = /\(\s*(\d+(?:\.\d+)?)\s*(h|hrs?|hours?|mins?|minutes?)\s*\)/i.exec(whole);
+      // …and "3 p.m. EST (noon PST)" — the same hour on another clock, an aside: not the time, not the title
+      const part = (long ? whole.replace(long[0], ' ') : whole).replace(/\(\s*(?:noon|midnight|\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?)\s+[A-Z]{2,4}(?:\s*[/,]\s*(?:noon|midnight|\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?)\s+[A-Z]{2,4})*\s*\)/g, ' ');
       const p = parseQuick(part.slice(0, 300), calendars, docNow);
       if (!p.hasDate) continue;
+      if (long && p.hasTime && !p.hasEnd) { p.end = p.start + +long[1] * (/^h/i.test(long[2]) ? 3_600_000 : 60_000); p.hasEnd = true; }
       // a time with no day of its own, after something with a day ("climbing tomorrow? 6pm at Basecamp", "ok 3",
       // "fine gerstein 3pm"): the time of that thing, not a new one today
       if (lastEvent && p.hasTime && !p.hasDay && !p.recurrence && lastEvent.parsed.hasDay) {
         const day = new Date(lastEvent.parsed.start);
         const at = new Date(p.start);
         const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), at.getHours(), at.getMinutes()).getTime();
+        // …unless it names a thing of its own, in the same breath ("Defence Dec 18 at 2pm. Reception 4pm"): a second
+        // event that day — the first one's time stays as it was said
+        const FILLER = /^(?:okay|fine|sure|yeah|sounds|good|great|works|perfect|then|lets|let's|meet|maybe|about|around|there|still|also|with|that|this|will|would|could|should|make|made|same|time|from|until)$/i;
+        const lead = /^\s*([A-Za-z][A-Za-z'’-]{3,})/.exec(part)?.[1]; // (it starts with the thing: "Reception 4pm" — not "6pm at Basecamp")
+        const own = !!lead && !FILLER.test(lead) && p.title.trim().length >= 4;
+        const sameLine = !/\n/.test(text.slice(lastEvent.to, u.from));
+        // …or stands under a day that has a line to itself ("Tomorrow" / "Dentist 9:30" / "Lunch 12:30"): each line
+        // is a thing of that day (they were all read as new times for one event called "Tomorrow")
+        const head = dayHeads.has(lastEvent) ? lastEvent : under.get(lastEvent);
+        // (under such a day a line may lead with its hour: "9:00 Welcome")
+        const named = own || (!!head && p.title.trim().length >= 3 && !FILLER.test(p.title.trim().split(/\s+/)[0]));
+        if (named && head && !thread) {
+          const parsed: Parsed = { ...p, hasDay: true, hasDate: true, start, end: start + (p.hasEnd ? p.end - p.start : 3_600_000), title: tidyTitle(p.title, { ...u, heading: undefined }), location: u.where ?? p.location }; // (its own words name it: "Welcome", not the day above)
+          const prop: Proposal = { kind: 'event', parsed, from: u.from, to: u.to, confidence: 0.8, why: 'the day from the line above' };
+          proposals.push(prop);
+          under.set(prop, head);
+          usedHeads.add(head);
+          lastEvent = prop;
+          continue;
+        }
+        if (own && sameLine && !thread && start !== lastEvent.parsed.start) {
+          const parsed: Parsed = { ...p, hasDay: true, hasDate: true, start, end: start + (p.hasEnd ? p.end - p.start : 3_600_000), title: tidyTitle(p.title, u, subject, !!appt), location: u.where ?? p.location };
+          proposals.push({ kind: 'event', parsed, from: u.from, to: u.to, confidence: 0.8, why: 'the day from the sentence before' });
+          continue;
+        }
         const len = p.hasEnd ? p.end - p.start : lastEvent.parsed.allDay ? 3_600_000 : lastEvent.parsed.end - lastEvent.parsed.start;
         lastEvent.parsed = { ...lastEvent.parsed, allDay: false, hasTime: true, start, end: start + len, location: u.where ?? p.location ?? lastEvent.parsed.location };
         lastEvent.to = u.to;
@@ -370,9 +612,13 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
         continue;
       }
       if (p.start < startOfDay(docNow).getTime() - DAY && !p.recurrence) { skipped.push({ text: part, why: 'already past' }); continue; }
+      // A day with no year that has just gone by ("the Nov 3 session", read on Nov 23) is read as next year's: far
+      // more likely something that happened. Offered, not ticked.
+      const passed = p.hasDay && !p.recurrence && !/\b(?:19|20)\d\d\b/.test(part) && p.start - docNow.getTime() > 300 * DAY;
       const deadlineWords = /\b(?:due|deadline|by|before|no later than|rsvp|register|registration|submit|submission|closes?|cut-?off|apply|send)\b/i.test(part);
       let kind: ExtractKind = guessKind(part, p) === 'task' ? 'task' : p.deadline ? 'deadline' : 'event';
-      if (kind === 'event' && deadlineWords && !p.hasEnd && /\b(?:due|deadline|rsvp|registration|submission|closes?|cut-?off|by)\b/i.test(part)) kind = 'deadline';
+      // ("by" only where it stands before the day or the hour — "by Friday", "by 5pm": a "talk by Walt, Friday 3pm" is an event)
+      if (kind === 'event' && deadlineWords && !p.hasEnd && (/\b(?:due|deadline|rsvp|registration|submission|closes?|cut-?off)\b/i.test(part) || BY_WHEN.test(part))) kind = 'deadline';
       // a deadline with a day and no hour is due at the end of that working day
       if (kind === 'deadline' && !p.hasTime) {
         const d = startOfDay(p.start); d.setHours(17);
@@ -385,11 +631,14 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
       }
       const parsed: Parsed = { ...p, title, location: u.where ?? p.location };
       const confidence = (p.hasTime || p.allDay ? 0.6 : 0.4) + (p.hasDay ? 0.3 : 0) + (u.what || u.where ? 0.1 : 0);
-      const prop: Proposal = { kind, parsed, from: u.from, to: u.to, confidence: Math.min(1, confidence) };
+      const prop: Proposal = { kind, parsed, from: u.from, to: u.to, confidence: Math.min(1, passed ? 0.3 : confidence), ...(passed ? { why: 'that date has just passed — next year’s?' } : {}) };
       proposals.push(prop);
       if (kind === 'event') lastEvent = prop;
+      if (kind === 'event' && p.allDay && parts.length === 1 && onlyWhen(u.s)) dayHeads.add(prop);
     }
   }
+  // (a day that only headed the lines under it is not an event of its own)
+  if (usedHeads.size) proposals = proposals.filter((q) => !usedHeads.has(q));
 
   // a schedule's own time ("All seminars are Tuesdays 11:00–12:00", "every session runs 7–9 pm"): its all-day rows get it
   const common = /\b(?:all|every|each)\s+(?:seminars?|sessions?|talks?|classes|lectures?|meetings?|events?|games?|practices?|shifts?|rehearsals?)\b[^.\n]{0,80}?\b(\d{1,2}(?::\d\d)?\s*(?:am|pm)?)\s*(?:-|–|to|until)\s*(\d{1,2}(?::\d\d)?\s*(?:am|pm)?)/i.exec(text)
@@ -419,7 +668,8 @@ export function extract(input: string, calendars: CalendarSource[], now = new Da
   // is offered unticked, and what falls on a flight's own day is the flight said again
   if (flights.length || rides.length || stays.length) {
     const trip = (p: Proposal) => !!p.flight || !!p.travel;
-    const days = new Set([...flights, ...rides, ...stays].map((f) => startOfDay(f.start).getTime()));
+    // (a ride between stops this app doesn't know is a guess: it doesn't push the day's other things out)
+    const days = new Set([...flights, ...rides.filter((r) => r.known), ...stays].map((f) => startOfDay(f.start).getTime()));
     return { proposals: kept.filter((p) => trip(p) || !days.has(startOfDay(p.parsed.start).getTime())).map((p) => (trip(p) ? p : { ...p, confidence: Math.min(p.confidence, 0.5) })).sort((a, b) => a.parsed.start - b.parsed.start), skipped };
   }
   return { proposals: kept.sort((a, b) => a.parsed.start - b.parsed.start), skipped };
@@ -467,6 +717,8 @@ export function splitTwo(s: string, now: Date): string[] {
   const m = /^(.+?)(?:,?\s+(?:and then|then|and also|and|plus|also)\s+|;\s*)(.+)$/i.exec(s);
   if (!m) return [s];
   const [a, b] = [m[1], m[2]];
+  // ("between 9:00 a.m. and 12:00 p.m." is one stretch of time, not two things)
+  if (/\bbetween\s+(?:noon|midnight|\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?)$/i.test(a)) return [s];
   const whenA = chrono.parse(a, now).length > 0 || /\b\d{1,2}(?::\d\d)?\s*(?:am|pm)?\b/i.test(a);
   const whenB = chrono.parse(b, now).length > 0 || /\b\d{1,2}(?::\d\d)?\s*(?:am|pm)?\b/i.test(b);
   // both halves need a thing and a when ("lunch with Sam and Ana at noon" is one thing)

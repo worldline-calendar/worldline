@@ -51,10 +51,12 @@ export const words = (s: string) =>
     .map(stem);
 
 /** How well a query word matches a title word: 2 exact, 1 close, 0 no. */
-function wordScore(q: string, t: string) {
+function wordScore(q: string, t: string, exact = false) {
   if (q === t) return 2;
   if (q.length >= 3 && t.startsWith(q)) return 1; // "sim" → "simulation"
-  if (q.length >= 4 && Math.abs(q.length - t.length) <= 2 && typoDistance(q, t) <= (q.length >= 8 ? 2 : 1)) return 1; // typos
+  // (a near-miss counts for one event you can see and tab past — never for "all": "cancel all calls" isn't the town
+  // hall and the ball game)
+  if (!exact && q.length >= 4 && Math.abs(q.length - t.length) <= 2 && typoDistance(q, t) <= (q.length >= 8 ? 2 : 1)) return 1; // typos
   return 0;
 }
 
@@ -120,11 +122,11 @@ function titleScore(a: Analysis, title: string) {
   const tw = words(title);
   let score = 0;
   for (const w of a.required) {
-    const best = Math.max(0, ...tw.map((x) => wordScore(w, x)));
+    const best = Math.max(0, ...tw.map((x) => wordScore(w, x, a.all)));
     if (!best) return null;
     score += best;
   }
-  for (const w of a.soft) score += Math.max(0, ...tw.map((x) => wordScore(w, x))) / 2;
+  for (const w of a.soft) score += Math.max(0, ...tw.map((x) => wordScore(w, x, a.all))) / 2;
   return score - Math.max(0, tw.length - a.qLen) * 0.1; // prefer titles without many extra words
 }
 
@@ -145,9 +147,15 @@ function matchInstances(a: Analysis, events: CalEvent[], now: Date, near?: numbe
   // Best wording first; among equally good matches, upcoming before past, then soonest.
   scored.sort((x, y) => {
     if (Math.abs(x.score - y.score) > 0.5) return y.score - x.score;
-    if (near !== undefined) return Math.abs(x.ev.start - near) - Math.abs(y.ev.start - near);
     const ux = x.ev.end > nowMs ? 0 : 1;
     const uy = y.ev.end > nowMs ? 0 : 1;
+    // ("move dentist to monday": the dentist still ahead — or earlier today — before last week's; then the one
+    // nearest that day)
+    if (near !== undefined) {
+      const today = startOfDay(now).getTime();
+      const cur = (e: CalEvent) => (e.end > nowMs || e.start >= today ? 0 : 1);
+      return cur(x.ev) - cur(y.ev) || Math.abs(x.ev.start - near) - Math.abs(y.ev.start - near);
+    }
     return ux - uy || (ux ? y.ev.start - x.ev.start : x.ev.start - y.ev.start);
   });
   let matches = scored.map((s) => s.ev);
@@ -261,7 +269,9 @@ export function parseCommand(
         if (ms.length) {
           const plan = (m: CalEvent): Change => {
             const s = new Date(m.start);
-            if (destDay !== undefined) s.setDate(s.getDate() + (destDay - s.getDay()));
+            // (of several weekdays only the one named moves: a series that starts on one of the others keeps its first day)
+            const one = m.recurrence!.freq === 'weekly' && (m.recurrence!.byDay?.length ?? 1) > 1 && !!a.weekdays && !a.weekdays.includes(s.getDay());
+            if (destDay !== undefined && !one) s.setDate(s.getDate() + (destDay - s.getDay()));
             if (timeGiven) s.setHours(new Date(dest.start).getHours(), new Date(dest.start).getMinutes(), 0, 0);
             const length = dest.hasEnd ? dest.end - dest.start : m.end - m.start;
             const r = m.recurrence!;
@@ -341,13 +351,18 @@ export function parseCommand(
     const rest = ` ${m[2]} `;
     const dur = takeDuration(rest);
     if (dur && dur.minutes) {
-      const target = findEvents(rest.replace(dur.text, ' ').replace(/\bby\b/gi, ' '), events, calendars, now);
+      const a = analyze(rest.replace(dur.text, ' ').replace(/\bby\b/gi, ' '), calendars, now);
       const plan = (ev: CalEvent): Change => ({
         start: ev.start,
         end: Math.max(ev.start + 15 * MIN, ev.end + (longer ? 1 : -1) * dur.minutes * MIN),
         allDay: ev.allDay,
       });
-      return { kind: 'resize', ...target, plan, summary: `${longer ? 'longer' : 'shorter'} by ${fmtAmount(dur)}` };
+      const summary = `${longer ? 'longer' : 'shorter'} by ${fmtAmount(dur)}`;
+      // "extend all gym sessions by 30 minutes": the series itself, as "push all gym sessions…" is — not a changed
+      // copy of every occurrence in the loaded range (57 of them, and the ones after still an hour long)
+      const ms = a.series ? matchSeries(a, masters, now) : [];
+      if (ms.length) return { kind: 'resize', query: a.query, all: true, series: true, matches: ms, plan, summary };
+      return { kind: 'resize', ...matchInstances(a, events, now), plan, summary };
     }
   }
 

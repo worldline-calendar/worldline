@@ -3631,10 +3631,10 @@
   "cal": null
  },
  {
-  "input": "email Bart about the draft",
+  "input": "email Theo about the draft",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart about the draft",
+  "title": "Email Theo about the draft",
   "start": null,
   "end": null,
   "repeat": null,
@@ -5059,10 +5059,10 @@
   "cal": null
  },
  {
-  "input": "Lunch w Bart @ noon tmr 🍕",
+  "input": "Lunch w Theo @ noon tmr 🍕",
   "cat": "typos-dictation",
   "kind": "event",
-  "title": "Lunch w Bart",
+  "title": "Lunch w Theo",
   "start": "2026-11-24 12:00",
   "end": "2026-11-24 13:00",
   "repeat": null,
@@ -5251,10 +5251,10 @@
   ]
  },
  {
-  "input": "Call Bart at 12",
+  "input": "Call Theo at 12",
   "cat": "ambiguous",
   "kind": "event",
-  "title": "Call Bart",
+  "title": "Call Theo",
   "start": "2026-11-23 12:00",
   "end": "2026-11-23 13:00",
   "repeat": null,

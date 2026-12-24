@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { generateSecretKey, type Event } from 'nostr-tools/pure';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { BookView, PollView, type MyBooking } from '../pages/GuestPage';
-import { KIND, MAX_ANSWERS, REFUSAL_KEEP, derive, latestPerGuest, openAvail, openGuestMsg, parseFragment, resolveHolds, sealGuestMsg, toWithdraw, withHolds, type Decoded, type LinkRef, type RemoteView, type Status } from '../lib/schedwire';
+import { KIND, MAX_ANSWERS, REFUSAL_KEEP, derive, latestPerGuest, openAvail, openGuestMsg, parseFragment, resolveHolds, sealGuestMsg, toWithdraw, withHolds, type Decoded, type LinkRef, type RemoteView, type Status, goneBookings } from '../lib/schedwire';
 import type { Transport } from '../lib/relays';
 import { useNow } from '../lib/hooks';
 import { format } from 'date-fns';
@@ -108,12 +108,16 @@ export function RemoteGuest({ transport, hash }: { transport: Transport; hash: s
       </Card>
     );
   if (view.gone) {
-    // their meeting went with the link: say so plainly
-    const off = saved.bookings.filter((b) => !b.lost && b.start > now);
+    // The link is closed. What became of this guest's own meeting is in the host's last answers (goneBookings): a link
+    // given a new address keeps its meetings — only a deleted one (or a meeting taken off the calendar) cancels them.
+    const mine = goneBookings(saved.bookings, view.decisions, now);
+    const off = mine.filter((b) => b.state === 'cancelled'), on = mine.filter((b) => b.state === 'on');
     return (
-      <Card title={off.length ? 'This meeting was cancelled' : 'This link is closed'}>
-        {off.map((b) => <p key={b.ev.id} className="gp-error">Your meeting on {format(b.start, 'EEEE, MMMM d')} at {fmtTime(b.start)} is cancelled{view.hostName ? ` — ${view.hostName} deleted this link` : ''}.</p>)}
-        <p className="gp-empty">{off.length ? 'Ask for a new link if you’d like another time.' : 'It was deleted or replaced. Ask for a new one.'}</p>
+      <Card title={off.length && !on.length ? 'This meeting was cancelled' : 'This link is closed'}>
+        {on.map((b) => <p key={b.id} className="gp-note">Your meeting on {format(b.start, 'EEEE, MMMM d')} at {fmtTime(b.start)} is still on{view.hostName ? ` with ${view.hostName}` : ''}.</p>)}
+        {off.map((b) => <p key={b.id} className="gp-error">Your meeting on {format(b.start, 'EEEE, MMMM d')} at {fmtTime(b.start)} is cancelled{view.hostName ? ` — ${view.hostName} deleted this link` : ''}.</p>)}
+        {mine.filter((b) => b.state === 'unanswered').map((b) => <p key={b.id} className="gp-error">Your request for {format(b.start, 'EEEE, MMMM d')} at {fmtTime(b.start)} wasn’t confirmed before the link closed.</p>)}
+        <p className="gp-empty">{on.length ? 'The link itself no longer takes new bookings.' : off.length ? 'Ask for a new link if you’d like another time.' : 'It was deleted or replaced. Ask for a new one.'}</p>
       </Card>
     );
   }
@@ -126,7 +130,8 @@ export function RemoteGuest({ transport, hash }: { transport: Transport; hash: s
     const shown = withHolds(view, winners, minePks, now);
     const myBookings: MyBooking[] = saved.bookings.map((b) => {
       const dec = view.decisions[b.ev.pubkey];
-      if (dec && dec.id === b.ev.id) return { start: b.start, status: dec.status };
+      // (confirmed, then moved by the host: the time it's at now)
+      if (dec && dec.id === b.ev.id) return { start: dec.status === 'ok' && dec.start ? dec.start : b.start, status: dec.status };
       if (b.dec) return { start: b.start, status: b.dec };
       if (b.lost || losers.some((h) => h.pk === b.ev.pubkey)) return { start: b.start, status: 'lost' };
       // the host's app has published long after this was sent and never answered it: it isn't going ahead

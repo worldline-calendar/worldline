@@ -41,6 +41,7 @@ export interface BookingLink {
   windowEnd: number;
   timeZone: string; // the host's zone (the window is on this clock)
   blockingCalendars: string[]; // your calendars that count as busy
+  allDayBusy?: boolean; // all-day events in those calendars (a conference, a trip) block their whole days
   calendarId: string; // where booked meetings go
   bufferMin: number; // free time kept around your other events
   noticeMin: number; // no bookings sooner than this from now
@@ -90,9 +91,14 @@ export interface Interval {
  *  through this link always count, whichever calendar they went into. */
 export function busyFor(link: BookingLink, events: CalEvent[]): Interval[] {
   const blocking = new Set(link.blockingCalendars);
+  // (an all-day event covers its dates on the link's own clock: midnight to midnight there, no buffer around it)
+  const midnight = (t: number) => {
+    const d = new Date(t);
+    return instantOf(d.getFullYear(), d.getMonth(), d.getDate(), 0, link.timeZone);
+  };
   return events
-    .filter((e) => (blocking.has(e.calendarId) || e.bookedVia === link.id) && !e.allDay && e.kind !== 'deadline' && e.kind !== 'task')
-    .map((e) => ({ start: e.start - link.bufferMin * MIN, end: e.end + link.bufferMin * MIN }));
+    .filter((e) => (blocking.has(e.calendarId) || e.bookedVia === link.id) && (!e.allDay || link.allDayBusy) && e.kind !== 'deadline' && e.kind !== 'task')
+    .map((e) => (e.allDay ? { start: midnight(e.start), end: midnight(e.end) } : { start: e.start - link.bufferMin * MIN, end: e.end + link.bufferMin * MIN }));
 }
 
 /** The days a link offers, as epoch days in the host's zone. */
@@ -213,15 +219,31 @@ export function openChecker(link: BookingLink, events: CalEvent[]) {
   };
 }
 
+/** Poll: the name each answer goes by, in order. Two answers under one name are two people ("Sam", "Sam (2)"). Every
+ *  list of who can and can't make a time uses these — compared with the bare names, both Sams were listed as free
+ *  when one was. */
+export function pollNames(responses: { name: string }[]) {
+  const seen = new Map<string, number>();
+  return responses.map((r) => {
+    const n = (seen.get(r.name) ?? 0) + 1;
+    seen.set(r.name, n);
+    return n === 1 ? r.name : `${r.name} (${n})`;
+  });
+}
+
 /** Poll: who's free in each cell. */
 export function heat(responses: PollResponse[] | { name: string; cells: number[] }[]) {
   const m = new Map<number, string[]>();
-  for (const r of responses)
+  // (counted as one, a second "Sam" free at other times made the first look free for a meeting neither can make all of)
+  const labels = pollNames(responses);
+  for (const [i, r] of responses.entries()) {
+    const label = labels[i];
     for (const c of r.cells) {
       const names = m.get(c);
-      if (names) names.push(r.name);
-      else m.set(c, [r.name]);
+      if (names) names.push(label);
+      else m.set(c, [label]);
     }
+  }
   return m;
 }
 

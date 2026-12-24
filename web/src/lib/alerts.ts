@@ -20,6 +20,7 @@ export interface AlertDefaults {
 export interface Alert {
   key: string; // the same alert always has the same key (so it's delivered once)
   at: number; // when to show it
+  start?: number; // when what it's about starts
   title: string;
   body: string;
   eventId: string;
@@ -71,6 +72,7 @@ export function upcomingAlerts(events: CalEvent[], calendars: CalendarSource[], 
         out.push({
           key: `${ev.id}|${ev.start}|${m}`,
           at,
+          start: ev.start,
           title: `Flight: ${ev.title}`,
           body: [m >= 2880 ? `${format(ev.start, 'EEEE MMM d')}` : m >= 1440 ? 'Tomorrow · check-in is open' : 'Leave for the airport', flightTimes(ev, ev.flight)].join(' · '),
           eventId: ev.id,
@@ -82,7 +84,9 @@ export function upcomingAlerts(events: CalEvent[], calendars: CalendarSource[], 
     if (min === null) continue;
     // all-day: on the wall clock from the start of the day (9 AM is 9 AM on a daylight-saving day too)
     const travel = !ev.allDay && !ev.kind && ev.travelMin ? ev.travelMin : 0; // (counts from when you should leave)
-    const at = ev.allDay && ev.kind !== 'deadline' ? new Date(ev.start).setMinutes(-min) : ev.start - (min + travel) * 60_000;
+    // (from the day's date, not its first instant: where the clocks skip midnight the day starts at 1:00)
+    const day = new Date(ev.start);
+    const at = ev.allDay && ev.kind !== 'deadline' ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, -min).getTime() : ev.start - (min + travel) * 60_000;
     if (at < from || at >= to) continue;
     const when = ev.kind === 'deadline'
       ? `Due ${format(ev.start, 'EEE MMM d')} at ${fmtTime(ev.start)}`
@@ -92,8 +96,9 @@ export function upcomingAlerts(events: CalEvent[], calendars: CalendarSource[], 
           ? `${min === 0 ? 'Leave now' : `Leave in ${min < 60 ? `${min} min` : `${+(min / 60).toFixed(1)} h`}`} (${travel} min to get there) · ${fmtTime(ev.start)} – ${fmtTime(ev.end)}`
           : `${relative(min)}${fmtTime(ev.start)} – ${fmtTime(ev.end)}`;
     out.push({
-      key: `${ev.id}|${ev.start}|${min}`,
+      key: `${ev.id}|${ev.start}|${min + travel}`, // (a changed travel time is another reminder, at another time)
       at,
+      start: ev.start,
       title: (ev.kind === 'deadline' ? '⚑ ' : '') + (ev.title || 'New Event'),
       body: [when, ev.location].filter(Boolean).join(' · '),
       eventId: ev.seriesId ?? ev.id,
@@ -101,5 +106,9 @@ export function upcomingAlerts(events: CalEvent[], calendars: CalendarSource[], 
   }
   return out.sort((a, b) => a.at - b.at);
 }
+
+/** Reminders that came due while this device was asleep (after `since`, more than `late` ago) for something that
+ *  hasn't started yet: still worth showing on waking ("leave for the airport", with the lid closed overnight). */
+export const missedAlerts = (list: Alert[], since: number, now: number, late: number) => list.filter((a) => a.at > since && a.at <= now - late && (a.start ?? 0) > now);
 
 const relative = (min: number) => (min === 0 ? 'Now · ' : min < 60 ? `In ${min} min · ` : min < 1440 ? `In ${min / 60 === Math.round(min / 60) ? min / 60 : (min / 60).toFixed(1)} h · ` : 'Tomorrow · ');

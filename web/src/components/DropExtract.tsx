@@ -57,7 +57,9 @@ export function DropExtract() {
     const overW = (e: DragEvent) => { if (files(e)) e.preventDefault(); };
     const dropW = (e: DragEvent) => {
       if (!files(e)) return;
-      const handled = e.defaultPrevented; // (dropped on the open panel's own box: it's reading it already)
+      // (dropped on the open panel's own box, or on Import a file: that reads it already. Not `defaultPrevented` —
+      // main.tsx prevents the default for every file dropped on the window, so the page is never replaced by it.)
+      const handled = !!(e.target as Element | null)?.closest?.('.dx-zone, .ce-drop');
       e.preventDefault();
       depth = 0;
       setCover(false);
@@ -84,10 +86,12 @@ export function DropExtract() {
     setThinking(true);
     void import('@tauri-apps/api/core').then(({ invoke }) => invoke<string>('model_read', { text: t, today: format(now, 'EEEE, MMMM d, yyyy') }))
       .then((out) => {
-        const r = JSON.parse(out) as { available?: boolean; items?: ModelItem[] };
+        const r = JSON.parse(out) as { available?: boolean; items?: ModelItem[]; partial?: boolean };
         if (id !== reading.current || !r.available || !Array.isArray(r.items)) return;
         const items = r.items.filter((x) => x && typeof x.title === 'string').map((x) => ({ kind: String(x.kind ?? ''), title: x.title, when: String(x.when ?? ''), location: String(x.location ?? ''), repeats: String(x.repeats ?? '') }));
-        show(t, combine(items, t, calendars, now), now);
+        const both = combine(items, t, calendars, now);
+        // (a long document: the Mac's reader saw its first part only — said, not silent; the rules read all of it)
+        show(t, r.partial ? { ...both, skipped: [...both.skipped, { text: 'The later part of this document', why: 'too long for the reader on this Mac — read by Worldline’s own rules only, so check its titles' }] } : both, now);
       })
       .catch(() => {})
       .finally(() => { if (id === reading.current) setThinking(false); });
@@ -152,7 +156,7 @@ export function DropExtract() {
         else if (r.kind === 'deadline') st.createEvent({ calendarId: '', title: p.title, start: p.start, end: p.start, allDay: false, kind: 'deadline', leadDays: defaultLeadDays(), ...(p.location ? { location: p.location } : {}), ...(r.url ? { url: r.url } : {}), ...(r.notes ? { notes: r.notes } : {}) });
         else if (r.travel) { const a = travelAlert(r.travel); st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: false, travel: r.travel, ...(a !== undefined ? { alert: a } : {}), ...(p.timeZone ? { timeZone: p.timeZone } : {}), ...(p.location ? { location: p.location } : {}), ...(r.notes ? { notes: r.notes } : {}) }); }
         else if (r.flight) st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: false, flight: r.flight, ...(r.notes ? { notes: r.notes } : {}) });
-        else st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: p.allDay, ...(p.location ? { location: p.location } : {}), ...(p.recurrence ? { recurrence: p.recurrence } : {}), ...(p.timeZone ? { timeZone: p.timeZone } : {}), ...(r.url ? { url: r.url } : {}), ...(r.notes ? { notes: r.notes } : {}) });
+        else st.createEvent({ calendarId: calId, title: p.title, start: p.start, end: p.end, allDay: p.allDay, ...(p.location ? { location: p.location } : {}), ...(p.recurrence ? { recurrence: p.recurrence } : {}), ...(p.recurrence && r.exdates?.length ? { exdates: r.exdates } : {}), ...(p.timeZone ? { timeZone: p.timeZone } : {}), ...(r.url ? { url: r.url } : {}), ...(r.notes ? { notes: r.notes } : {}) });
       }
     });
     close();

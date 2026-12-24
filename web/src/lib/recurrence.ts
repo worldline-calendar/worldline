@@ -49,15 +49,26 @@ export const decodeEvent = (e: CalEvent): CalEvent =>
 export const encodeEvent = (e: CalEvent): CalEvent =>
   e.allDay ? mapUntil({ ...e, start: encodeDay(e.start), end: encodeDay(e.end) }, (u) => (isDayKey(u) ? u : dayKeyOf(u))) : e;
 
+/** An all-day event's start or end as a local midnight, whichever way it's held: stored (a date: UTC midnight) or
+ *  already shown (a local midnight — the edits in mutate.ts work on those). Reading a local midnight as a stored date
+ *  is a day off 13 or more hours ahead of UTC (Auckland in December), and the occurrence was then never found. */
+const dayStart = (t: number) => {
+  if (!isDayKey(t)) {
+    const d = new Date(t);
+    if (d.getHours() === 0 && d.getMinutes() === 0) return t;
+  }
+  return decodeDay(t);
+};
+
 const weekdayOf = (e: number) => (((e + 4) % 7) + 7) % 7; // epoch day 0 (1970-01-01) was a Thursday
 const weekOf = (e: number) => Math.floor((e + 3) / 7); // Monday-based weeks
 
 /** Everything needed to generate a series' occurrences. */
 function basis(master: CalEvent) {
   if (master.allDay) {
-    const s = decodeDay(master.start);
+    const s = dayStart(master.start);
     const w = wallClock(s);
-    return { tz: undefined, m0: epochDay(w.y, w.m, w.d), minutes: 0, first: w, days: Math.max(1, Math.round((decodeDay(master.end) - s) / DAY)), span: 0 };
+    return { tz: undefined, m0: epochDay(w.y, w.m, w.d), minutes: 0, first: w, days: Math.max(1, Math.round((dayStart(master.end) - s) / DAY)), span: 0 };
   }
   const tz = master.timeZone;
   const w = wallClock(master.start, tz);
@@ -144,7 +155,8 @@ function unroll(master: CalEvent, from: number, to: number): CalEvent[] {
     if (!occursOn(r, b, e)) continue;
     const { occ, key } = makeOccurrence(master, b, e);
     if (r.until !== undefined && !master.allDay && occ.start > r.until) break;
-    if (skip.has(key) || occ.end <= from || occ.start >= to) continue;
+    // (a zero-length one — a deadline at exactly midnight — belongs to the range it starts in)
+    if (skip.has(key) || occ.start >= to || (occ.end <= from && occ.start < from)) continue;
     out.push(occ);
   }
   return out;
@@ -188,7 +200,7 @@ export function expand(events: CalEvent[], from: number, to: number): CalEvent[]
   const out: CalEvent[] = [];
   zoneNow = deviceZone(); // (once per call, not per series)
   const { starts, ones, long, series } = rangeIndex(events, zoneNow);
-  for (let i = lowerBound(starts, from - LONG), n = lowerBound(starts, to); i < n; i++) if (ones[i].end > from) out.push(ones[i]);
+  for (let i = lowerBound(starts, from - LONG), n = lowerBound(starts, to); i < n; i++) if (ones[i].end > from || ones[i].start >= from) out.push(ones[i]);
   for (const e of long) if (e.start < to && e.end > from) out.push(e);
   for (const raw of series) for (const o of occurrences(raw, from, to, zoneNow)) out.push(o);
   return out;
@@ -207,7 +219,25 @@ export function resolveEvent(events: CalEvent[], id: string | null): CalEvent | 
   const b = basis(master);
   const w = master.allDay ? fromEpochDay(Math.round(key / DAY)) : wallClock(key, b.tz);
   const e = epochDay(w.y, w.m, w.d);
-  return occursOn(master.recurrence, b, e) ? makeOccurrence(master, b, e).occ : undefined;
+  const r = master.recurrence;
+  if (!occursOn(r, b, e)) return undefined;
+  const made = makeOccurrence(master, b, e);
+  // Exactly that occurrence: an id from before the series was moved (same day, another time) names nothing now —
+  // an edit through it would skip a date that isn't one and leave the real occurrence beside the changed copy.
+  if (!master.allDay && made.key !== key) return undefined;
+  if (r.until !== undefined && (master.allDay ? e > lastDay(r.until) : made.occ.start > r.until)) return undefined;
+  return made.occ;
+}
+
+/** The day nearest (y, m, d) that a monthly rule's pattern — its nth weekday, its days of the month — falls on. */
+export function nearestRuleDay(r: Recurrence, y: number, m: number, d: number) {
+  const e0 = epochDay(y, m, d);
+  for (let i = 0; i <= 31; i++)
+    for (const e of i ? [e0 + i, e0 - i] : [e0]) {
+      const first = fromEpochDay(e);
+      if (occursOn({ ...r, interval: 1 }, { tz: undefined, m0: e, minutes: 0, first: { ...first, h: 0, min: 0, wd: 0 }, days: 0, span: 0 }, e)) return first;
+    }
+  return fromEpochDay(e0);
 }
 
 /** The weekday a series repeats on, in its own zone (for weekly rules). */

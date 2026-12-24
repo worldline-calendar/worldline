@@ -471,7 +471,8 @@ export function planBookings(link: BookingLink, events: CalEvent[], msgs: Decode
     let status: Status;
     if (closed) status = 'closed';
     else if (asked === null || !open(start, asked * 1000, false)) status = 'invalid'; // a forged clock, or not a time this link offered then
-    else if (taken.some((t) => overlap(t, { start, end: start + len }))) status = 'taken';
+    // (with the link's buffer around the meetings it has booked, those accepted a moment ago in this batch too)
+    else if (taken.some((t) => overlap({ start: t.start - link.bufferMin * MIN, end: t.end + link.bufferMin * MIN }, { start, end: start + len }))) status = 'taken';
     else if (!open(start, asked * 1000)) status = 'busy';
     else status = 'ok';
     decisions[d.pk] = { id: d.id, status, start, at: now };
@@ -534,10 +535,32 @@ export function publishedDecisions(link: BookingLink, events: CalEvent[], now: n
       .filter(([, d]) => !refusal(d.status) || (grid.has(d.start) && (d.at ?? d.start) > now - REFUSAL_KEEP))
       .map(([pk, d]) => [pk, { id: d.id, status: d.status, start: d.start }]),
   );
-  const onCalendar = new Set(events.map((e) => e.id));
-  for (const b of link.bookings)
-    if (b.guestKey && b.eventId && b.end > now && !onCalendar.has(b.eventId)) out[b.guestKey] = { id: b.id, status: 'cancelled', start: b.start };
+  const onCalendar = new Map(events.map((e) => [e.id, e]));
+  for (const b of link.bookings) {
+    if (!b.guestKey || !b.eventId || b.end <= now) continue;
+    const ev = onCalendar.get(b.eventId);
+    if (!ev) out[b.guestKey] = { id: b.id, status: 'cancelled', start: b.start };
+    // moved on your calendar: the guest's page shows the new time (it used to keep showing the old one)
+    else if (ev.start !== b.start && out[b.guestKey]?.id === b.id && out[b.guestKey].status === 'ok') out[b.guestKey] = { ...out[b.guestKey], start: ev.start };
+  }
   return capDecisions(out, MAX_PUBLISHED);
+}
+
+/** On a closed link's page: what became of each upcoming meeting this guest booked through it, from the host's last
+ *  answers. Confirmed and not taken back: still on. (Every one used to be shown as cancelled — also after "New
+ *  address", which keeps the meetings.) */
+export function goneBookings(
+  bookings: { ev: { id: string; pubkey: string }; start: number; lost?: boolean; dec?: Status }[],
+  decisions: Record<string, { id: string; status: Status }>,
+  now: number,
+): { id: string; start: number; state: 'on' | 'cancelled' | 'unanswered' }[] {
+  return bookings
+    .filter((b) => !b.lost && b.start > now)
+    .map((b) => {
+      const d = decisions[b.ev.pubkey];
+      const status = d && d.id === b.ev.id ? d.status : b.dec;
+      return { id: b.ev.id, start: b.start, state: status === 'ok' ? ('on' as const) : status === 'cancelled' ? ('cancelled' as const) : ('unanswered' as const) };
+    });
 }
 
 /** The most answers your app keeps for one link. */

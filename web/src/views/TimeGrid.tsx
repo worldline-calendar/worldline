@@ -1,6 +1,7 @@
 // Day / 3-day / week view: one scroll box over a very wide canvas (2020–2035).
 // Only the columns near the viewport are actually drawn ("virtualized"), so scrolling
 // sideways through days is continuous and cheap. Header and hour gutter are CSS-sticky.
+import { resolveEvent } from '../lib/recurrence';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { format, startOfWeek } from 'date-fns';
 import { DRAFT_ID, HOUR_H_RANGE, isLocked, newEventCalendarId, useStore } from '../data/store';
@@ -417,6 +418,10 @@ export function TimeGrid({ days }: { days: number }) {
         const cal = newEventCalendarId(st);
         st.startDraft({ calendarId: cal, title: '', start: p.start, end: p.end, allDay: false });
       } else {
+        // (held and let go where it was: nothing moved, so nothing is written — a write would detach an occurrence
+        // from its series and make an undo step for no change)
+        const was = resolveEvent(st.events, d.id!);
+        if (was && was.start === p.start && was.end === p.end) return st.select(d.id!);
         // Dragging one occurrence of a series changes just that one (it becomes an exception).
         st.select(st.updateEvent(d.id!, { start: p.start, end: p.end }));
       }
@@ -673,7 +678,7 @@ export function TimeGrid({ days }: { days: number }) {
                   height: LANE_H - 3,
                   '--c': calById.get(ev.calendarId)?.color,
                 } as CSSProperties}
-                onClick={() => useStore.getState().toggleSelect(ev.id)}
+                onClick={() => useStore.getState().toggleSelect(ev.id.endsWith(TRIP) ? ev.linkedTo! : ev.id)}
               >
                 {ev.start < dayStart(a) && <span className="ad-arrow">‹</span>}
                 <span className="ad-title">{ev.id.endsWith(TRIP) && <><TravelIcon kind="flight" size={10} /> </>}{ev.title || 'New Event'}</span>

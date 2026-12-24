@@ -21,6 +21,7 @@ export function ask(a: Ask): Promise<boolean> {
 export function ConfirmHost() {
   const [cur, setCur] = useState<(Ask & { resolve: (ok: boolean) => void }) | null>(null);
   const okRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     show = (a) => setCur(a);
     return () => void (show = null);
@@ -37,7 +38,10 @@ export function ConfirmHost() {
       if (e.key !== 'Escape' && e.key !== 'Enter') return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      done(e.key === 'Enter');
+      // (a key still held down from the field before is not an answer to a box that has only just opened)
+      if (e.repeat) return;
+      // Enter presses the button that has the focus: tabbed to Cancel, it cancels ("Erase everything?" was confirmed)
+      done(e.key === 'Enter' && document.activeElement !== cancelRef.current);
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -49,7 +53,7 @@ export function ConfirmHost() {
         <div id="cf-title" className="cf-title">{cur.title}</div>
         {cur.body && <p className="cf-body">{cur.body}</p>}
         <div className="cf-actions">
-          <button className="ce-btn" onClick={() => done(false)}>Cancel</button>
+          <button ref={cancelRef} className="ce-btn" onClick={() => done(false)}>Cancel</button>
           <button ref={okRef} className={cls('ce-btn', cur.danger ? 'danger' : 'primary')} onClick={() => done(true)}>{cur.confirm}</button>
         </div>
       </div>

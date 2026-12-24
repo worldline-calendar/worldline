@@ -4,6 +4,7 @@
 import { fmtOffset, zoneAbbr, zoneCity, zoneOffset } from './zone';
 import { typoDistance } from './fuzzy';
 import { prefs } from './prefs';
+import { fold } from './format';
 
 export interface City {
   city: string;
@@ -43,11 +44,7 @@ export interface Entry extends ZoneHit {
   pop: number;
 }
 
-const norm = (s: unknown) =>
-  String(s ?? '') // a few dataset entries have numbers or nulls in text fields
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '') // é → e
-    .toLowerCase();
+const norm = fold; // (é → e; a few dataset entries have numbers or nulls in text fields)
 const wordsOf = (s: unknown) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 
 /** Zone names to search by: abbreviation (MST/MDT), long names ("Mountain Standard Time"), city in the id. */

@@ -1212,6 +1212,8 @@ kbd { font: inherit; font-weight: 600; padding: 0 5px; border-radius: 4px; backg
 .qa-cmd.delete .qa-title { text-decoration: line-through; text-decoration-color: var(--danger); }
 .qa-arrow { color: var(--text-3); }
 .qa-cmd-none { color: var(--text-2); }
+/* (on its own under the field — a command that matches nothing: boxed like the preview it stands in for) */
+div.qa-cmd-none { margin: 0 10px 10px; padding: 10px 12px; border-radius: 11px; background: var(--bg-hover); font-size: 13px; }
 
 /* ---------- quick-add suggestions ---------- */
 .qa-suggest { display: flex; flex-direction: column; padding: 0 8px 8px; }
@@ -1660,6 +1662,9 @@ body.dragging-block, body.dragging-block * { cursor: grabbing !important; user-s
 .sl-label { font-size: 11px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 4px; }
 .sl-cal { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .sl-cal i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+.sl-cal.sl-allday { margin-top: 4px; color: var(--text-2); }
+.sl-cal.sl-allday i { display: none; }
+.sl-warn { font-size: 12px; color: var(--danger); padding: 2px 0 4px; }
 .sl-res-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 /* host results: top picks */
 .pr-sub { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
@@ -2636,7 +2641,7 @@ html.in-app .sidebar .mini { top: calc(8px - env(safe-area-inset-top)); }
 .ptb-month.open svg { transform: rotate(180deg); }
 .ptb-gap { flex: 1; }
 .ptb-drop { flex: none; width: 34px; height: 34px; border-radius: 17px; display: grid; place-items: center; color: var(--text); background: var(--bg-hover); }
-.ptb .view-btn { height: 34px; padding: 0 11px; border-radius: 17px; font-size: 14px; }
+.ptb .view-btn { height: 34px; padding: 0 11px; border-radius: 17px; font-size: 14px; white-space: nowrap; flex: none; }
 .ptb-today {
   position: relative; flex: none; width: 36px; height: 36px; margin-left: 2px; padding-top: 4px; border-radius: 9px;
   border: 1.5px solid var(--text); font-size: 15px; font-weight: 700; color: var(--text); overflow: hidden;
@@ -2684,6 +2689,7 @@ html.in-app .sidebar .mini { top: calc(8px - env(safe-area-inset-top)); }
 /* Touch screens: text in boxes is at least 16 px — iOS zooms the whole page into any box with smaller text */
 @media (hover: none) and (pointer: coarse) {
   input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']), textarea, select, [contenteditable='true'] { font-size: max(16px, 1em) !important; }
+  .qa-foot { display: none; } /* (only keys to press: ↑ ↓ ↵) */
 }
 /* Settings on a phone: a row's words get the width they need (no more one-word-per-line); a control that doesn't fit
    beside them moves underneath, full width */
@@ -2770,6 +2776,8 @@ html.in-app .sidebar .mini { top: calc(8px - env(safe-area-inset-top)); }
 .sr-hit.on { background: var(--bg-hover); }
 .sr-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
 .sr-check { flex: none; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--c); }
+.sr-hit.done .sr-check { background: var(--c); }
+.sr-hit.done .sr-title { text-decoration: line-through; color: var(--text-3); font-weight: 500; }
 .sr-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .sr-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12.5px; }
 .sr-when { flex: none; color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }

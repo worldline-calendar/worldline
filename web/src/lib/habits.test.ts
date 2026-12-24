@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SKIP, amountOn, bestStreak, calendarCredit, habitsCsv, dayOf, describeGoal, periodProgress, strength, streak, sumBetween, tapAmount, totals, weekStart, weekdayRates, yearGrid, yearWeeks, type Habit, type HabitLog } from './habits';
+import { SKIP, amountOn, isSkipped as isRest, meets, bestStreak, calendarCredit, habitsCsv, dayOf, describeGoal, periodProgress, strength, streak, sumBetween, tapAmount, totals, weekStart, weekdayRates, yearGrid, yearWeeks, type Habit, type HabitLog } from './habits';
 import type { CalEvent } from '../data/types';
 
 const day = (d: number) => dayOf(new Date(2026, 9, d, 12).getTime()); // October 2026
@@ -156,5 +156,65 @@ describe('nothing before a habit began (or after today) counts', () => {
     const h = habit({ kind: 'avoid', goal: 0, createdAt: new Date(2026, 9, 9, 9).getTime() }); // made this morning
     const g = yearGrid(h, {}, none, TODAY, 2);
     expect(g[1]).toEqual([null, null, null, null, 1, null, null]); // Mon–Thu: before it began; Sat, Sun: not yet
+  });
+});
+
+describe('third inspection (2026-12-19)', () => {
+  it('"avoid" habits are met at or under the limit, not at or over it', () => {
+    const drinks = habit({ kind: 'avoid', goal: 2, period: 'week' });
+    expect(meets(drinks, 0)).toBe(true); // a clean week
+    expect(meets(drinks, 2)).toBe(true);
+    expect(meets(drinks, 3)).toBe(false); // three slips
+    expect(meets(habit({ kind: 'avoid', goal: 0 }), 1)).toBe(false);
+    expect(meets(habit({ goal: 3, period: 'week' }), 2)).toBe(false);
+    expect(meets(habit({ goal: 3, period: 'week' }), 3)).toBe(true);
+  });
+  it('an "avoid" habit made yesterday has 2 clean days, in every total (not 350 this year)', () => {
+    const h = habit({ kind: 'avoid', goal: 0, createdAt: new Date(2026, 9, 8, 9).getTime() });
+    for (const bucket of ['week', 'month', 'year'] as const) {
+      const t = totals(h, {}, none, bucket, TODAY);
+      expect(t).toHaveLength(1);
+      expect(t[0].value).toBe(2);
+    }
+    // (and the bucket still starts where its week / month / year does)
+    expect(totals(h, {}, none, 'week', TODAY)[0].start).toBe(day(5));
+    expect(totals(h, {}, none, 'month', TODAY)[0].start).toBe(day(1));
+  });
+  it('a day the calendar ticked, logged as 0, is not done; a tap on a calendar-ticked day unticks it', () => {
+    const h = habit({ match: 'gym' });
+    const auto = new Map([[day(8), 1]]);
+    expect(amountOn(h, {}, auto, day(8))).toBe(1);
+    expect(amountOn(h, { h: { [day(8)]: 0 } }, auto, day(8))).toBe(0);
+    expect(tapAmount(h, {}, new Map([[TODAY, 1]]), TODAY)).toBe(0);
+    expect(tapAmount(h, { h: { [TODAY]: 0 } }, new Map([[TODAY, 1]]), TODAY)).toBe(1);
+    expect(tapAmount(h, {}, none, TODAY)).toBe(1);
+  });
+  it('a rest day in the log is a rest day (streaks pass through it)', () => {
+    const h = habit();
+    const log = { h: { [day(6)]: 1, [day(7)]: SKIP, [day(8)]: 1, [day(9)]: 1 } };
+    expect(isRest(h, log, day(7))).toBe(true);
+    expect(streak(h, log, none, TODAY)).toBe(3);
+  });
+});
+
+describe('the week habits count in follows "Week starts on"', () => {
+  it('Sunday weeks: Sun Oct 4 – Sat Oct 10, and a weekly goal counts those days', async () => {
+    const { prefs, setPrefs } = await import('./prefs');
+    const was = prefs.weekStartsOn;
+    try {
+      setPrefs({ weekStartsOn: 0 });
+      expect(weekStart(day(9))).toBe(day(4)); // Fri → Sun Oct 4
+      expect(weekStart(day(4))).toBe(day(4));
+      expect(weekStart(day(10))).toBe(day(4)); // Saturday ends the week
+      expect(weekStart(day(11))).toBe(day(11));
+      const h = habit({ goal: 3, period: 'week' });
+      expect(periodProgress(h, logOn(day(4), day(5), day(11)), none, day(9)).done).toBe(2); // (Sun 4 counts, Sun 11 is next week)
+      setPrefs({ weekStartsOn: 1 });
+      expect(periodProgress(h, logOn(day(4), day(5), day(11)), none, day(9)).done).toBe(2); // (Mon 5 and Sun 11)
+      expect(periodProgress(h, logOn(day(4), day(5), day(10)), none, day(9)).done).toBe(2);
+      expect(periodProgress(h, logOn(day(4)), none, day(9)).done).toBe(0);
+    } finally {
+      setPrefs({ weekStartsOn: was });
+    }
   });
 });

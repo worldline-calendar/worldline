@@ -68,3 +68,7 @@ export async function restartToUpdate() {
   const { relaunch } = await import('@tauri-apps/plugin-process');
   await relaunch();
 }
+/** The same, from a button: a failure (the disk is full, the app was moved while it ran) is said, not swallowed —
+ *  the button used to do nothing at all. */
+export const restartToUpdateOr = (say: (message: string) => void) =>
+  restartToUpdate().catch((e: unknown) => say(`Couldn’t install the update: ${e instanceof Error ? e.message : String(e)}. Nothing was changed — try again, or download it afresh.`));

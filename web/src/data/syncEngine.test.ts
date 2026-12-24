@@ -28,10 +28,11 @@ let startEngine: typeof import('./syncEngine').startEngine;
 let catchUpFrom: typeof import('./syncEngine').catchUpFrom;
 let readConfig: typeof import('./syncEngine').readConfig;
 let resumeSync: typeof import('./syncEngine').resumeSync;
+let noteUntilRunning: typeof import('./syncEngine').noteUntilRunning;
 let replaceSaved: typeof import('./persist').replaceSaved;
 beforeAll(async () => {
   ({ useStore } = await import('./store'));
-  ({ startEngine, catchUpFrom, readConfig, resumeSync } = await import('./syncEngine'));
+  ({ startEngine, catchUpFrom, readConfig, resumeSync, noteUntilRunning } = await import('./syncEngine'));
   ({ replaceSaved } = await import('./persist'));
 });
 
@@ -314,6 +315,22 @@ describe('replacing this device’s data (start over, a restore, erase everythin
     expect(useStore.getState().sync.on).toBe(false); // (the app reloads next)
     expect((await readConfig())?.joining).toBe(true);
     expect(mem.has('worldline-sync-doc')).toBe(false);
+    // Until the app has reloaded nothing more is saved: a change still held for saving would go over the restore.
+    const saved = mem.get('calendar-v1');
+    useStore.setState({ events: [ev('late', 'Typed just before the restore')] });
+    await sleep(350);
+    expect(mem.get('calendar-v1')).toBe(saved);
+    await useStore.persist.rehydrate(); // (the reload)
+  });
+  it('a restore that couldn’t be written (storage full) says so, and saving carries on — it was left off until a reload', async () => {
+    const g = await group([ev('e1', 'One')]);
+    await g.e.flush();
+    failAppSaves = true;
+    await expect(replaceSaved('calendar-v1', JSON.stringify({ state: { events: [] }, version: 0 }))).rejects.toThrow(/couldn’t be saved/);
+    failAppSaves = false;
+    useStore.setState({ events: [ev('after', 'Made after the failed restore')] });
+    await sleep(350);
+    expect([...mem.values()].some((v) => v.includes('Made after the failed restore'))).toBe(true);
   });
 });
 
@@ -414,6 +431,103 @@ describe('sending', () => {
   });
 });
 
+describe('the next launch sends only what this device changed', () => {
+  it('an edit made just before quitting (saved here, not yet in the saved document) goes out', async () => {
+    const g = await group([ev('e1', 'One')]);
+    await g.e.flush();
+    useStore.getState().updateEvent('e1', { title: 'Last second' });
+    expect(useStore.getState().syncDirty).toEqual({ c: { events: { e1: ['title'] } } });
+    g.e.stop(); // (quit before the document was saved or the edit sent)
+    const again = startEngine((await readConfig())!, g.r, 'resume');
+    await again.flush();
+    expect((await g.p.pull()).events[0].title).toBe('Last second');
+    expect(useStore.getState().syncDirty).toEqual({}); // (in the saved document now)
+    again.stop();
+  });
+  it('a field this version doesn’t know (dropped on loading) is not sent as a deletion; nor is anything else it didn’t change', async () => {
+    const g = await group([ev('e1', 'One'), ev('e2', 'Two')]);
+    await g.e.flush();
+    await g.p.edit((s) => ({ ...s, events: s.events.map((x) => (x.id === 'e1' ? { ...x, travel: 'hovercraft' } : x)) })); // (a newer phone)
+    await sleep(400);
+    expect(useStore.getState().events.find((x) => x.id === 'e1')).not.toHaveProperty('travel');
+    useStore.getState().updateEvent('e1', { title: 'One (renamed here)' });
+    await g.e.flush();
+    g.e.stop();
+    useStore.setState((s) => ({ events: s.events.map((x) => (x.id === 'e2' ? { ...x, title: 'Changed by an upgrade, not by you' } : x)) }));
+    const again = startEngine((await readConfig())!, g.r, 'resume');
+    await sleep(300);
+    await again.flush();
+    const got = (await g.p.pull()).events;
+    expect(got.find((x) => x.id === 'e1')).toMatchObject({ title: 'One (renamed here)', travel: 'hovercraft' });
+    expect(got.find((x) => x.id === 'e2')!.title).toBe('Two');
+    again.stop();
+  });
+  it('another device’s change, shown here but not yet in the saved document, isn’t sent again as this device’s', async () => {
+    const g = await group([ev('e1', 'One')]);
+    await g.e.flush();
+    await g.p.edit((s) => ({ ...s, events: s.events.map((x) => ({ ...x, title: 'Phone, first' })) }));
+    await sleep(400);
+    expect(useStore.getState().events[0].title).toBe('Phone, first');
+    g.e.stop(); // (before the document was saved)
+    const sentBefore = (await g.r.query({ kinds: [KIND], '#t': [g.k.tag] })).length;
+    const again = startEngine((await readConfig())!, g.r, 'resume');
+    await sleep(300);
+    await again.flush();
+    expect((await g.r.query({ kinds: [KIND], '#t': [g.k.tag] })).length).toBe(sentBefore);
+    again.stop();
+  });
+});
+
+describe('the first seconds after launch, before sync is running (the relay list is still being fetched)', () => {
+  it('what is changed then is sent, and isn’t undone by the next change from the phone', async () => {
+    const g = await group([ev('e1', 'One')]);
+    await g.e.flush();
+    g.e.stop();
+    const cfg = (await readConfig())!;
+    const launched = noteUntilRunning(); // (the app opens)
+    useStore.getState().updateEvent('e1', { title: 'Renamed at launch' });
+    useStore.getState().createEvent({ calendarId: 'personal', title: 'Made at launch', start: Date.UTC(2026, 9, 21, 15), end: Date.UTC(2026, 9, 21, 16), allDay: false });
+    expect(Object.keys(useStore.getState().syncDirty.c?.events ?? {})).toHaveLength(2); // (kept with the app's data: quitting now loses nothing)
+    launched(); // (…and the engine takes over)
+    const again = startEngine(cfg, g.r, 'resume');
+    await again.flush();
+    expect((await g.p.pull()).events.map((x) => x.title).sort()).toEqual(['Made at launch', 'Renamed at launch']);
+    await g.p.edit((s) => ({ ...s, events: [...s.events, ev('p1', 'From the phone')] }));
+    await sleep(400);
+    expect(useStore.getState().events.map((x) => x.title).sort()).toEqual(['From the phone', 'Made at launch', 'Renamed at launch']);
+    again.stop();
+  });
+  it('nothing is noted twice, and nothing once the engine has taken over', async () => {
+    const g = await group([ev('e1', 'One')]);
+    await g.e.flush();
+    g.e.stop();
+    const launched = noteUntilRunning();
+    launched();
+    useStore.getState().updateEvent('e1', { title: 'After' });
+    expect(useStore.getState().syncDirty).toEqual({});
+  });
+});
+
+describe('joining: finished only when the whole of the group’s data is here', () => {
+  it('one stray update (a new event) isn’t the group’s data: it’s shown, and the join carries on', async () => {
+    const r = memoryTransport(), s = newSecret(), k = deriveSync(s);
+    const p = phone(r, k);
+    await p.edit((x) => ({ ...x, events: [ev('p1', 'From the phone')] })); // (the snapshot and the rest never reached this relay)
+    useStore.getState().startFresh();
+    const cfg: Parameters<typeof startEngine>[0] = { secret: s, device: newDeviceKey(), joining: true };
+    const j = startEngine(cfg, r, 'join');
+    await sleep(500);
+    await j.flush();
+    expect(useStore.getState().events.map((x) => x.id)).toEqual(['p1']);
+    expect(cfg.joining).toBe(true);
+    // nothing of this device's own (its calendars, its settings) went to the group
+    useStore.getState().setSettings({ hour24: true });
+    await j.flush();
+    expect(await r.query({ kinds: [KIND], '#t': [k.tag] })).toHaveLength(1);
+    j.stop();
+  });
+});
+
 describe('development', () => {
   it('sync doesn’t start at launch against the public relays unless asked for (localStorage wl-dev-network = 1)', async () => {
     expect(import.meta.env.DEV).toBe(true);
@@ -502,5 +616,31 @@ describe('saving the document with years of data', () => {
     await again.flush();
     expect((readDoc(again.doc) as Synced).events.find((x) => x.id === 'e1')?.title).toBe('One, take 2');
     again.stop();
+  });
+});
+
+describe('an edit that waited offline for days', () => {
+  it('goes out dated when it was sent: a device already caught up gets it', async () => {
+    const r = memoryTransport();
+    const s = newSecret(), k = deriveSync(s);
+    let now = Date.now() - 3 * 86_400_000;
+    const e = startEngine({ secret: s, device: newDeviceKey() }, r, 'create', () => now);
+    await sleep(700);
+    await e.flush();
+    r.down = true;
+    useStore.getState().updateEvent(useStore.getState().events[0].id, { title: 'Edited three days ago' });
+    await e.flush();
+    now = Date.now();
+    r.down = false;
+    // the other device is caught up: it asks for a day back, and listens
+    const got: Event[] = [];
+    r.subscribe({ kinds: [KIND], '#t': [k.tag], since: Math.floor((now - 25 * 3_600_000) / 1000) }, (x) => void got.push(x));
+    e.reconnect();
+    await e.flush();
+    expect(got).toHaveLength(1);
+    const m = await openMessage(got[0], k, now);
+    expect(m?.kind).toBe('update');
+    expect(Number(got[0].tags.find((x) => x[0] === 'expiration')![1])).toBeGreaterThan(now / 1000 + 29 * 86_400);
+    e.stop();
   });
 });

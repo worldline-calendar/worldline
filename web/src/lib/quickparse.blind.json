@@ -305,11 +305,11 @@
     "end": "2026-10-08 17:00"
   },
   {
-    "input": "There's a colloquium Wednesday at 3:30 in McLennan Physical Labs.",
+    "input": "There's a colloquium Wednesday at 3:30 in Maxwell Physical Labs.",
     "title": "Colloquium",
     "start": "2026-10-14 15:30",
     "end": "2026-10-14 16:30",
-    "loc": "McLennan Physical Labs"
+    "loc": "Maxwell Physical Labs"
   },
   {
     "input": "Book a massage saturday at 11",

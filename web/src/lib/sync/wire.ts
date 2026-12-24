@@ -127,6 +127,15 @@ export async function sealUpdates(update: Uint8Array, keys: SyncKeys, deviceSk: 
   });
 }
 
+/** A message that waited to be sent (offline), dated now instead of when it was made. Devices that are caught up ask
+ *  only for what's dated within the last day: an edit made offline three days ago went out dated three days ago, and
+ *  none of them ever asked for it. The contents and its name (`d`) stay; it's kept the full 30 days from now. */
+export function restamp(ev: Event, deviceSk: string, now = Date.now()): Event {
+  const t = Math.floor(now / 1000);
+  const tags = ev.tags.map((x) => (x[0] === 'expiration' ? ['expiration', String(t + UPDATE_TTL)] : x));
+  return finalizeEvent({ kind: ev.kind, created_at: t, tags, content: ev.content }, hexToBytes(deviceSk));
+}
+
 /** A device's whole document, as signed, encrypted pieces (each replaces the same piece from last time). */
 export async function sealSnapshot(state: Uint8Array, keys: SyncKeys, deviceSk: string, now = Date.now()): Promise<Event[]> {
   const t = Math.floor(now / 1000);

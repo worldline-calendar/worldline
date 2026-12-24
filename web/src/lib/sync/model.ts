@@ -181,6 +181,116 @@ export function writeLocal(doc: Y.Doc, prev: Synced | null, next: Synced, origin
   }, origin);
 }
 
+// ---- what this device changed, by name (for the next launch)
+/** What changed here that the saved document may not hold yet: per collection, id → the fields changed (true: the
+ *  whole record — made or deleted here); ordered lists whose order changed; habit history by its flat keys; profile
+ *  and settings by key. Kept with the app's own data (store.ts `syncDirty`) until the document is saved. */
+export type Dirty = { c?: Record<string, Record<string, string[] | true>>; o?: string[]; n?: Record<string, string[]>; p?: string[]; s?: string[] };
+
+/** What differs between `prev` and `next`, by name — or null. */
+export function changed(prev: Synced, next: Synced): Dirty | null {
+  const d: Dirty = {};
+  for (const c of COLLECTIONS) {
+    const a = prev[c] ?? [], b = next[c] ?? [];
+    if (a === b) continue;
+    const before = new Map(a.map((r) => [r.id, r]));
+    const ids: Record<string, string[] | true> = {};
+    for (const r of b) {
+      const old = before.get(r.id);
+      before.delete(r.id);
+      if (old === r) continue;
+      if (!old) ids[r.id] = true;
+      else {
+        const f = [...new Set([...Object.keys(old), ...Object.keys(r)])].filter((k) => !same(old[k], r[k]));
+        if (f.length) ids[r.id] = f;
+      }
+    }
+    for (const id of before.keys()) ids[id] = true; // (deleted here)
+    if (Object.keys(ids).length) (d.c ??= {})[c] = ids;
+    if (ORDERED.has(c) && a.map((r) => r.id).join(SEP) !== b.map((r) => r.id).join(SEP)) (d.o ??= []).push(c);
+  }
+  for (const n of NESTED) {
+    const a = prev[n] ?? {}, b = next[n] ?? {};
+    if (a === b) continue;
+    const keys: string[] = [];
+    for (const outer of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (a[outer] === b[outer]) continue;
+      for (const k of new Set([...Object.keys(a[outer] ?? {}), ...Object.keys(b[outer] ?? {})])) if (!same(a[outer]?.[k], b[outer]?.[k])) keys.push(outer + SEP + k);
+    }
+    if (keys.length) (d.n ??= {})[n] = keys;
+  }
+  const pa = prev as unknown as Record<string, unknown>, pb = next as unknown as Record<string, unknown>;
+  const prof = PROFILE.filter((k) => !same(pa[k], pb[k]));
+  if (prof.length) d.p = [...prof];
+  const set = SETTINGS.filter((k) => !same(prev.settings?.[k], next.settings?.[k]));
+  if (set.length) d.s = [...set];
+  return Object.keys(d).length ? d : null;
+}
+
+const union = (a: string[] | undefined, b: string[] | undefined) => (a || b ? [...new Set([...(a ?? []), ...(b ?? [])])] : undefined);
+/** Both lists of changes as one. */
+export function mergeDirty(a: Dirty, b: Dirty): Dirty {
+  const out: Dirty = {};
+  for (const c of new Set([...Object.keys(a.c ?? {}), ...Object.keys(b.c ?? {})])) {
+    const x = a.c?.[c] ?? {}, y = b.c?.[c] ?? {};
+    const ids: Record<string, string[] | true> = {};
+    for (const id of new Set([...Object.keys(x), ...Object.keys(y)])) ids[id] = x[id] === true || y[id] === true ? true : union(x[id] as string[], y[id] as string[])!;
+    (out.c ??= {})[c] = ids;
+  }
+  for (const n of new Set([...Object.keys(a.n ?? {}), ...Object.keys(b.n ?? {})])) (out.n ??= {})[n] = union(a.n?.[n], b.n?.[n])!;
+  for (const k of ['o', 'p', 's'] as const) {
+    const u = union(a[k], b[k]);
+    if (u) out[k] = u;
+  }
+  return out;
+}
+
+/**
+ * At launch: write into the document what `dirty` names, as this device has it now — and nothing else. Whatever else
+ * differs between this device's data and the document is not this device's edit (a field an older version doesn't
+ * know and dropped on loading, another device's change that was shown here but not yet in the saved document): sent
+ * as one, it would undo the other devices' work.
+ */
+export function writeDirty(doc: Y.Doc, dirty: Dirty, next: Synced, origin: unknown = 'local') {
+  const list = (x: unknown): string[] => (Array.isArray(x) ? x.filter((k) => typeof k === 'string') : []);
+  doc.transact(() => {
+    for (const c of COLLECTIONS) {
+      const ids = dirty.c?.[c];
+      const ymap = doc.getMap<Y.Map<unknown>>(c);
+      if (ids && typeof ids === 'object') {
+        const byId = new Map((next[c] ?? []).map((r) => [r.id, r]));
+        for (const [id, f] of Object.entries(ids)) {
+          const rec = byId.get(id);
+          let y = ymap.get(id);
+          if (!rec) {
+            if (y) ymap.delete(id); // deleted here
+            continue;
+          }
+          if (!y) {
+            if (f !== true) continue; // edited here, deleted on another device: the deletion stands
+            y = new Y.Map();
+            ymap.set(id, y);
+          }
+          for (const k of f === true ? new Set([...Object.keys(rec), ...y.keys()]) : list(f)) if (k !== ORDER) put(y, k, rec[k]);
+        }
+      }
+      if (ORDERED.has(c) && (ids || dirty.o?.includes(c))) writeOrder(ymap, undefined, next[c] ?? []);
+    }
+    for (const n of NESTED) {
+      const ymap = doc.getMap<unknown>(n);
+      for (const key of list(dirty.n?.[n])) {
+        const i = key.indexOf(SEP);
+        if (i > 0) put(ymap, key, next[n]?.[key.slice(0, i)]?.[key.slice(i + 1)]);
+      }
+    }
+    const profile = doc.getMap<unknown>('profile'), settings = doc.getMap<unknown>('settings');
+    for (const k of list(dirty.p)) if ((PROFILE as readonly string[]).includes(k)) put(profile, k, (next as unknown as Record<string, unknown>)[k]);
+    for (const k of list(dirty.s)) if ((SETTINGS as readonly string[]).includes(k)) put(settings, k, next.settings?.[k]);
+    const meta = doc.getMap<unknown>('meta');
+    if (docSchema(doc) < SYNC_SCHEMA || !meta.has('schema')) meta.set('schema', Math.max(SYNC_SCHEMA, docSchema(doc)));
+  }, origin);
+}
+
 /** Read the document back as app state. Records are reused from `prev` when unchanged, so the app redraws only what
  *  changed. Anything the document doesn't have (a fresh document) is left out, so the caller keeps its own. */
 export function readDoc(doc: Y.Doc, prev: Partial<Synced> = {}): Partial<Synced> {

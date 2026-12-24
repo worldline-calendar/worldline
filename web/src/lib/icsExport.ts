@@ -1,6 +1,7 @@
 // Writing a calendar as an .ics file (Settings → Data & Backups → Export), for Apple Calendar, Google, Outlook.
 // Repeating events stay one series (RRULE, with skipped days as EXDATE and moved ones as their own RECURRENCE-ID
 // event), on the wall clock of their zone, so a weekly 3 PM Toronto meeting is still 3 PM Toronto wherever it's opened.
+import { FLIGHT_ALERTS } from './flights';
 import type { CalEvent } from '../data/types';
 import { decodeEvent } from './recurrence';
 import { decodeDay, encodeDay, wallClock } from './zone';
@@ -15,7 +16,25 @@ const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/\r\n?|\n/g, '\\n').
 /** A link as one line (control characters and spaces dropped). */
 const oneLine = (s: string) => s.replace(/[\u0000-\u0020\u007f]/g, '');
 /** Lines over 75 characters continue on the next line, indented (RFC 5545). */
-const fold = (line: string) => line.length <= 75 ? line : line.match(/.{1,74}/g)!.map((p, i) => (i ? ' ' + p : p)).join('\r\n');
+// (75 bytes of UTF-8, and never inside a character: an emoji is two halves in a JavaScript string and four bytes in
+// the file — cut between its halves, it read back as two broken characters)
+const bytes = (ch: string) => { const c = ch.codePointAt(0)!; return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; };
+const fold = (line: string) => {
+  const out: string[] = [];
+  let cur = '', n = 0;
+  for (const ch of line) {
+    const b = bytes(ch);
+    if (n + b > (out.length ? 74 : 75)) {
+      out.push(cur);
+      cur = '';
+      n = 0;
+    }
+    cur += ch;
+    n += b;
+  }
+  out.push(cur);
+  return out.map((p, i) => (i ? ' ' + p : p)).join('\r\n');
+};
 
 // Start and end come decoded (all-day ones at local midnights); the occurrence keys in EXDATE and RECURRENCE-ID are
 // stored dates (UTC midnights), so they're decoded here, or west of UTC they'd be written a day early.
@@ -55,6 +74,13 @@ export function toIcs(name: string, events: CalEvent[], color?: string): string 
       // the occurrence it replaces, written as its series writes its days (a date, or a time on the series' clock)
       const master = byId.get(e.seriesId);
       out.push(master ? stamp(master, 'RECURRENCE-ID', e.originalStart, zoneOf(master)) : stamp(e, 'RECURRENCE-ID', e.originalStart, tz));
+    }
+    // its reminders, as the Calendar app is given them (lib/macCalendars.ts → toSave): a set one, a flight's three;
+    // the usual default is left to whichever app reads the file
+    const alarms = typeof e.alert === 'number' ? [e.alert] : e.alert === undefined && e.flight ? [...FLIGHT_ALERTS] : [];
+    for (const min of alarms) {
+      const m = Math.max(0, Math.round(min));
+      out.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${esc(e.title || 'Untitled')}`, `TRIGGER:-PT${m}M`, 'END:VALARM');
     }
     out.push('END:VEVENT');
   }

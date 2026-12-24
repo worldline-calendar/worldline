@@ -136,7 +136,7 @@ export const onSaveTrouble = (fn: (ok: boolean) => void) => (troubleListeners.ad
 async function writeOnce() {
   const p = pending;
   pending = null;
-  if (!p || loadProblem || readOnly) return;
+  if (!p || loadProblem || readOnly || replaced) return;
   try {
     if ('value' in p) {
       await kv.set(p.key, p.value, true);
@@ -193,7 +193,7 @@ async function tidyParts(key: string) {
 /** Save the app's state split up (data/store.ts): `small` is the JSON of the small fields, `parts` each big
  *  collection's JSON (the same string object again when the collection hasn't changed — then it isn't rewritten). */
 export function saveSplit(key: string, small: string, version: number, parts: Record<string, string>) {
-  if (loadProblem || readOnly) return;
+  if (loadProblem || readOnly || replaced) return;
   pending = { key, small, version, parts };
   clearTimeout(timer);
   timer = window.setTimeout(() => void write(), isApp() ? 300 : 0);
@@ -217,6 +217,7 @@ export const allSaved = () => !pending && !busy && !failing && !loadProblem && !
 
 const storage: StateStorage = {
   getItem: async (key) => {
+    replaced = false; // (a fresh load: saving carries on from what's read here)
     let value: string | null;
     let loaded: Awaited<ReturnType<typeof loadWhole>>;
     try {
@@ -243,7 +244,7 @@ const storage: StateStorage = {
     return value;
   },
   setItem: (key, value) => {
-    if (loadProblem || readOnly) return; // never write over data we couldn't read (or another tab's)
+    if (loadProblem || readOnly || replaced) return; // never write over data we couldn't read (or another tab's)
     pending = { key, value };
     clearTimeout(timer);
     timer = window.setTimeout(() => void write(), isApp() ? 300 : 0);
@@ -260,6 +261,10 @@ export const appStorage = (): StateStorage => storage;
 /** Another tab or window of this web app holds the data (see main.tsx): this one never saves, so neither writes
  *  over the other's changes. */
 let readOnly = false;
+/** The saved data was just replaced (a restore, starting over from the recovery screen) and the app is about to
+ *  reload: nothing more is saved until it has — a change still waiting to be saved (store.ts holds one for a moment)
+ *  would otherwise be written over what was restored. */
+let replaced = false;
 export const makeReadOnly = () => {
   readOnly = true;
   pending = null;
@@ -296,12 +301,20 @@ export const snapshotValue = async (day: string): Promise<string | null> => (awa
 export async function replaceSaved(key: string, value: string) {
   if (!readable(value)) throw new Error('That isn’t data Worldline can load.');
   await dataReplaced(true);
+  replaced = true;
   pending = null;
   clearTimeout(timer);
   await chain.catch(() => undefined); // (a save already under way finishes first)
-  const current = (await loadWhole(key).catch(() => null))?.value ?? null; // (the whole state, put together)
-  if (current && readable(current)) await kv.set(key + BEFORE_RESTORE, current);
-  await kv.set(key, value); // (one value, no `split`: the old collections are tidied away by the next save)
+  try {
+    const current = (await loadWhole(key).catch(() => null))?.value ?? null; // (the whole state, put together)
+    if (current && readable(current)) await kv.set(key + BEFORE_RESTORE, current);
+    await kv.set(key, value); // (one value, no `split`: the old collections are tidied away by the next save)
+  } catch (e) {
+    // It couldn't be written (storage full, most likely): the app isn't reloaded, so saving carries on. Left off, as
+    // it was, everything done until the next reload was lost without a word.
+    replaced = false;
+    throw new Error(`The restore couldn’t be saved (${String((e as Error)?.message ?? e)}). Nothing was replaced.`);
+  }
   written = { seq: written.seq, parts: {} };
   loadProblem = null;
 }
@@ -313,8 +326,20 @@ export const beforeRestore = (key: string) => kv.get(key + BEFORE_RESTORE).then(
 export async function startOverKeepingUnreadable(key: string) {
   // (data that read fine but couldn't be loaded — from a newer version, or a failed migration — is kept aside too)
   await dataReplaced(true);
-  const cur = (await loadWhole(key).catch(() => null))?.value ?? (await kv.get(key).catch(() => null));
-  if (cur !== null) await kv.set(`${key}${UNREADABLE}-${new Date().toISOString()}`, cur); // never over an earlier copy kept aside
+  replaced = true;
+  pending = null;
+  clearTimeout(timer);
+  const whole = (await loadWhole(key).catch(() => null))?.value ?? null;
+  const cur = whole ?? (await kv.get(key).catch(() => null));
+  const aside = `${key}${UNREADABLE}-${new Date().toISOString()}`;
+  if (cur !== null) await kv.set(aside, cur); // never over an earlier copy kept aside
+  // Not readable as a whole (a collection is missing or damaged): the head alone was kept just now, so the collections
+  // that did survive are kept beside it — the next save tidies the originals away.
+  if (whole === null)
+    for (const k of await kv.keys(key + SEP).catch(() => [] as string[])) {
+      const v = await kv.get(k).catch(() => null);
+      if (v !== null) await kv.set(aside + k.slice(key.length), v).catch(() => undefined);
+    }
   await kv.del(key).catch(() => undefined);
   await tidyKeptAside(key);
   loadProblem = null;
@@ -324,12 +349,18 @@ export async function startOverKeepingUnreadable(key: string) {
 const KEEP_ASIDE = 3;
 async function tidyKeptAside(key: string) {
   if (!isApp()) return; // (the browser keeps them in IndexedDB: rare, and small next to the app's data)
-  const keys = await native<string[]>('db_keys', { prefix: `${key}${UNREADABLE}-` }).catch(() => [] as string[]);
-  for (const k of keys.sort().slice(0, -KEEP_ASIDE)) await kv.del(k).catch(() => undefined);
+  const prefix = `${key}${UNREADABLE}-`;
+  const keys = await native<string[]>('db_keys', { prefix }).catch(() => [] as string[]);
+  // (a copy is its head and, sometimes, its collections beside it: all named by the same time, 24 characters)
+  const stamp = (k: string) => k.slice(prefix.length, prefix.length + 24);
+  const keep = new Set([...new Set(keys.map(stamp))].sort().slice(-KEEP_ASIDE));
+  for (const k of keys) if (!keep.has(stamp(k))) await kv.del(k).catch(() => undefined);
 }
 
-if (isApp()) {
-  // don't lose the last few keystrokes when the window goes away
+// Don't lose the last few keystrokes when the window goes away — on every platform: a phone suspends a hidden page
+// within moments, and (without sync, whose own flush covered it) a tick made just before swiping away was lost.
+if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && void flush());
-  window.addEventListener('blur', () => void flush());
+  window.addEventListener?.('pagehide', () => void flush());
+  if (isApp()) window.addEventListener('blur', () => void flush());
 }

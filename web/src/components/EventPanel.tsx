@@ -102,7 +102,13 @@ export function EventPanel() {
   const occurrence = !!selectedId && isOccurrenceId(selectedId);
   const seriesKey = ev?.seriesId ?? ev?.id;
   const [scope, setScope] = useState<Scope>('this');
-  useEffect(() => setScope('this'), [seriesKey]);
+  // (Back to "this event" for another series — but not when the series changed under this card through its own edit:
+  // "this and following" splits the series, and the next edit must still be for "this and following".)
+  const ownEdit = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedId && selectedId === ownEdit.current) return;
+    setScope('this');
+  }, [seriesKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (ev && !ev.title) titleRef.current?.focus();
@@ -129,7 +135,11 @@ export function EventPanel() {
   const master = ev.recurrence ? (rawMaster ? decodeEvent(rawMaster) : ev) : undefined;
   const isException = !occurrence && !!ev.seriesId;
   const cal = calendars.find((c) => c.id === ev.calendarId);
-  const up = (patch: Partial<CalEvent>, typing = false) => updateEvent(ev.id, patch, typing, occurrence ? scope : 'this');
+  const up = (patch: Partial<CalEvent>, typing = false) => {
+    const id = updateEvent(ev.id, patch, typing, occurrence ? scope : 'this');
+    ownEdit.current = occurrence && scope !== 'this' ? id : null;
+    return id;
+  };
   const setRepeat = (c: RepeatChoice) => {
     const rule = ruleOf(c, ev.start);
     if (occurrence) {

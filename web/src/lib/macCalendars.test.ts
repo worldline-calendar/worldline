@@ -1,6 +1,6 @@
 // Calendars on the Mac, kept in step both ways: every case of what changed where.
 import { describe, expect, it } from 'vitest';
-import { calendarIdFor, fingerprint, fromMac, keyOf, reconcile, type MacEvent } from './macCalendars';
+import { calendarIdFor, fingerprint, fromMac, keyOf, reconcile, toSave, type MacEvent } from './macCalendars';
 import { decodeEvent } from './recurrence';
 import type { CalEvent } from '../data/types';
 
@@ -52,7 +52,7 @@ describe('from Worldline to the Mac', () => {
     const s = imported([mac()]);
     const edited = { ...s.events[0], title: 'Group meeting (room 1203)' };
     const p = run([edited], [mac()], s.known);
-    expect(p.pushes).toEqual([{ op: 'save', key: keyOf(edited.ext!), fp: fingerprint(edited), save: expect.objectContaining({ ext: 'E1', occ: 0, calendar: 'ICLOUD-1', title: 'Group meeting (room 1203)' }) }]);
+    expect(p.pushes).toEqual([{ op: 'save', key: keyOf(edited.ext!), fp: fingerprint(edited), alert: '', save: expect.objectContaining({ ext: 'E1', occ: 0, calendar: 'ICLOUD-1', title: 'Group meeting (room 1203)' }) }]);
     expect(p.events[0].title).toBe('Group meeting (room 1203)'); // (kept until the Mac has it)
   });
   it('changed on both: the Mac wins', () => {
@@ -138,14 +138,103 @@ describe('what is never touched', () => {
 });
 
 describe('what Worldline remembers about the Mac’s events', () => {
-  it('forgets occurrences and one-off events long before the window (it would grow forever)', () => {
+  it('long before the window: forgotten when gone from both sides; an event still here keeps a short note of itself', () => {
     const old = Date.UTC(2020, 0, 1);
     const win = { from: Date.UTC(2026, 6, 1), to: Date.UTC(2027, 9, 1) };
-    const known = { 'S1|1577836800000': 'fp', 'O1|0': 'fp', 'O2|0': 'fp' };
-    const events = [{ id: 'w1', calendarId: 'mac:ICLOUD-1', title: 'Old', start: old, end: old + 3_600_000, allDay: false, ext: { id: 'O1', occ: 0 } }];
-    const plan = reconcile(events, [], known, new Map([['mac:ICLOUD-1', 'ICLOUD-1']]), win, (e) => e);
-    expect(plan.known).toEqual({});
+    const ev = { id: 'w1', calendarId: 'mac:ICLOUD-1', title: 'Old', start: old, end: old + 3_600_000, allDay: false, ext: { id: 'O1', occ: 0 } };
+    const known = { 'S1|1577836800000': 'fp', 'O1|0': fingerprint(ev), 'O2|0': 'fp' };
+    const cals = new Map([['mac:ICLOUD-1', 'ICLOUD-1']]);
+    const plan = reconcile([ev], [], known, cals, win, (e) => e);
+    expect(Object.keys(plan.known)).toEqual(['O1|0']);
+    expect(plan.known['O1|0'].length).toBeLessThan(60); // (its calendar, its start, a hash: not its whole text)
     expect(plan.events).toHaveLength(1); // the event itself stays (your history)
+    expect(plan.pushes).toEqual([]);
+    // …and round after round nothing more happens
+    const again = reconcile(plan.events, [], plan.known, cals, win, (e) => e);
+    expect(again.pushes).toEqual([]);
+    expect(again.known).toEqual(plan.known);
+  });
+});
+
+describe('outside the stretch of time the Mac is asked about (two months back to about a year ahead)', () => {
+  const win = { from: Date.UTC(2026, 6, 1), to: Date.UTC(2027, 9, 1) };
+  const cals = new Map([['mac:ICLOUD-1', 'ICLOUD-1']]);
+  const at = (t: number, more: Partial<CalEvent> = {}): CalEvent => ({ id: 'w1', calendarId: 'mac:ICLOUD-1', title: 'Viva', start: t, end: t + 3_600_000, allDay: false, ext: { id: 'O1', occ: 0 }, ...more });
+  const far = Date.UTC(2029, 0, 10), past = Date.UTC(2025, 0, 10), soon = Date.UTC(2026, 7, 3);
+  it('an edit to an event more than a year ahead is saved to the Mac now (it used to wait for the window)', () => {
+    const before = at(far);
+    const p = reconcile([{ ...before, title: 'Viva (room 1210)' }], [], { 'O1|0': fingerprint(before) }, cals, win, (e) => e);
+    expect(p.pushes).toMatchObject([{ op: 'save', key: 'O1|0', save: { ext: 'O1', title: 'Viva (room 1210)' } }]);
+    expect(p.events).toHaveLength(1);
+  });
+  it('untouched, such an event is left alone', () => {
+    const p = reconcile([at(far)], [], { 'O1|0': fingerprint(at(far)) }, cals, win, (e) => e);
+    expect(p.pushes).toEqual([]);
+    expect(p.events).toHaveLength(1);
+  });
+  it('deleted here, it’s deleted on the Mac (it used to come back when the window reached it)', () => {
+    const p = reconcile([], [], { 'O1|0': fingerprint(at(far)) }, cals, win, (e) => e);
+    expect(p.pushes).toEqual([{ op: 'delete', key: 'O1|0', ext: 'O1', occ: 0, calendar: 'ICLOUD-1' }]);
+    expect(p.known).toEqual({});
+  });
+  it('an old event moved to this week is saved there — not taken for deleted on the Mac and removed here', () => {
+    // (as it's remembered once long past: in the short form)
+    const first = reconcile([at(past)], [], { 'O1|0': fingerprint(at(past)) }, cals, win, (e) => e);
+    const p = reconcile([at(soon)], [], first.known, cals, win, (e) => e);
+    expect(p.events).toHaveLength(1);
+    expect(p.pushes).toMatchObject([{ op: 'save', key: 'O1|0', save: { ext: 'O1', start: soon } }]);
+  });
+  it('an old event remembered in a shape this version can’t compare (the fingerprint gained a part since) is not saved again; later changes are seen', () => {
+    for (const old of [JSON.stringify([CAL, past, 'made-from-another-shape', 1]), JSON.stringify([CAL, past, 'before-the-number'])]) {
+      const first = reconcile([at(past)], [], { 'O1|0': old }, cals, win, (e) => e);
+      expect(first.pushes).toEqual([]);
+      expect(first.known['O1|0']).not.toBe(old);
+      expect(reconcile(first.events, [], first.known, cals, win, (e) => e).pushes).toEqual([]);
+      const p = reconcile([at(soon)], [], first.known, cals, win, (e) => e);
+      expect(p.pushes).toMatchObject([{ op: 'save', save: { start: soon } }]);
+    }
+  });
+  it('an old event with nothing remembered (forgotten by an older version) is taken as agreed, then its changes are seen', () => {
+    const first = reconcile([at(past)], [], {}, cals, win, (e) => e);
+    expect(first.pushes).toEqual([]);
+    expect(first.events).toHaveLength(1);
+    const p = reconcile([at(soon)], [], first.known, cals, win, (e) => e);
+    expect(p.events).toHaveLength(1);
+    expect(p.pushes).toMatchObject([{ op: 'save', save: { start: soon } }]);
+  });
+  it('inside the window nothing changed: an event the Mac no longer has is removed here', () => {
+    const p = reconcile([at(soon)], [], { 'O1|0': fingerprint(at(soon)) }, cals, win, (e) => e);
+    expect(p.events).toEqual([]);
+    expect(p.pushes).toEqual([]);
+  });
+  it('an event of a calendar not kept in step this round is never deleted on the Mac', () => {
+    const p = reconcile([], [], { 'O1|0': fingerprint(at(far, { calendarId: 'mac:OTHER' })) }, cals, win, (e) => e);
+    expect(p.pushes).toEqual([]);
+  });
+});
+
+describe('a calendar that sits a round out (it came back empty while iCloud refreshed it)', () => {
+  const CAL2 = calendarIdFor('ICLOUD-2');
+  const both = new Map([[CAL, 'ICLOUD-1'], [CAL2, 'ICLOUD-2']]);
+  const theirs = mac({ ext: 'B1', calendar: 'ICLOUD-2', title: 'Seminar' });
+  const start = () => reconcile([], [theirs], {}, both, W, decodeEvent);
+  it('what is remembered of its events stays: a rename made here meanwhile is sent, not undone', () => {
+    const s = start();
+    expect(Object.keys(s.known)).toEqual(['B1|0']);
+    const renamed = s.events.map((e) => ({ ...e, title: 'Seminar (room 5)' }));
+    const out = reconcile(renamed, [], s.known, cals, W, decodeEvent); // (the round without it)
+    expect(out.known).toEqual(s.known);
+    expect(out.pushes).toEqual([]);
+    const p = reconcile(out.events, [theirs], out.known, both, W, decodeEvent);
+    expect(p.events.map((e) => e.title)).toEqual(['Seminar (room 5)']);
+    expect(p.pushes).toMatchObject([{ op: 'save', key: 'B1|0', save: { title: 'Seminar (room 5)' } }]);
+  });
+  it('…and a delete made here meanwhile is carried out there (the event doesn’t come back)', () => {
+    const s = start();
+    const out = reconcile([], [], s.known, cals, W, decodeEvent);
+    const p = reconcile(out.events, [theirs], out.known, both, W, decodeEvent);
+    expect(p.events).toEqual([]);
+    expect(p.pushes).toMatchObject([{ op: 'delete', key: 'B1|0' }]);
   });
 });
 
@@ -179,5 +268,78 @@ describe('links and reminders through the Calendar app', () => {
     expect(save({ ...base, alert: 30 } as CalEvent)).toEqual([30]);
     expect(save({ ...base, alert: null } as CalEvent)).toEqual([]);
     expect(save(base as CalEvent)).toBeUndefined();
+  });
+});
+
+describe('the Mac in another time zone (after a flight)', () => {
+  const cals = new Map([['mac:ICLOUD-1', 'ICLOUD-1']]);
+  const day = new Date(2026, 7, 10).getTime(); // midnight where the Mac is now
+  const win = { from: day - 40 * 86_400_000, to: day + 400 * 86_400_000 };
+  // an all-day occurrence of a yearly series, as the Mac names it: by its own midnight that day
+  const bday = (occ: number): MacEvent => ({ ext: 'B1', occ, calendar: 'ICLOUD-1', title: 'Sam’s birthday', start: day, end: day + 86_400_000 - 1000, all_day: true, recurring: true });
+  it('an all-day occurrence keeps its reminder and isn’t swapped for a copy', () => {
+    // as Worldline has it from before the flight: the same day, named by midnight five hours further west
+    const before = day + 5 * 3_600_000;
+    const mine: CalEvent = { ...fromMac(bday(day)), id: 'w1', alert: 1440, ext: { id: 'B1', occ: before } };
+    const known = { [`B1|${before}`]: fingerprint(mine), [`a:B1|${before}`]: '1440' };
+    const plan = reconcile([mine], [bday(day)], known, cals, win, decodeEvent);
+    expect(plan.events).toHaveLength(1);
+    expect(plan.events[0]).toMatchObject({ id: 'w1', alert: 1440, ext: { id: 'B1', occ: day } });
+    expect(plan.pushes).toEqual([]);
+    expect(Object.keys(plan.known).sort()).toEqual([`B1|${day}`, `a:B1|${day}`].sort());
+  });
+  it('another day of the same series is another occurrence', () => {
+    const mine: CalEvent = { ...fromMac({ ...bday(day - 86_400_000), start: day - 86_400_000, end: day - 1000 }), id: 'w0' };
+    const plan = reconcile([mine], [bday(day)], { [keyOf(mine.ext!)]: fingerprint(mine) }, cals, win, decodeEvent);
+    expect(plan.events.map((e) => e.ext!.occ)).toEqual([day]); // (yesterday's is gone from the Mac; today's is new)
+    expect(plan.events[0].id).not.toBe('w0');
+  });
+});
+
+describe('a flight through the Calendar app, whatever its number looks like', () => {
+  // rounds against a Calendar app that keeps what it is sent (as data/macCalendars.ts runs them)
+  const rounds = (no: string | undefined, n = 8) => {
+    const flight = { ...(no === undefined ? {} : { no }), from: 'YYZ', to: 'LHR', fromZone: 'America/Toronto', toZone: 'Europe/London' };
+    const key = keyOf({ id: 'E1', occ: 0 }); // (a single event)
+    const plain: CalEvent = { id: 'w1', calendarId: CAL, title: 'To London', start: t(20, 14), end: t(20, 22), allDay: false, notes: 'Seat 32A', ext: { id: 'E1', occ: 0 } };
+    let events: CalEvent[] = [{ ...plain, flight }]; // (the flight was just set on it here)
+    let m: MacEvent[] = [mac({ title: 'To London', end: t(20, 22), notes: 'Seat 32A' })];
+    let known: Record<string, string> = { [key]: fingerprint(plain) };
+    const saves: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const plan = run(events, m, known);
+      events = plan.events;
+      known = plan.known;
+      saves.push(plan.pushes.length);
+      for (const p of plan.pushes) {
+        if (p.op !== 'save') throw new Error(`unexpected ${p.op}`);
+        m = m.map((e) => (e.ext === p.save.ext ? { ...e, title: p.save.title, start: p.save.start, end: p.save.end, notes: p.save.notes } : e));
+        known[p.key] = p.fp;
+      }
+    }
+    return { saves, macNotes: m[0].notes ?? '', here: events[0] };
+  };
+  it.each(['AC 856', 'ACA856', 'AC 856A', 'WS 12345', 'A·B 1', ' ac 856 ', undefined])('%s: written once, then nothing more — one line in the notes there, the notes here untouched', (no) => {
+    const r = rounds(no);
+    expect(r.saves).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+    expect(r.macNotes.match(/✈/g)).toHaveLength(1);
+    expect(r.macNotes.startsWith('Seat 32A\n\n✈ ')).toBe(true);
+    expect(r.here.notes).toBe('Seat 32A');
+    expect(r.here.flight).toMatchObject({ from: 'YYZ', to: 'LHR' });
+  });
+  it('notes that already end in a flight line taken in as text: no second line is added', () => {
+    const e: CalEvent = { id: 'w1', calendarId: CAL, title: 'To London', start: t(20, 14), end: t(20, 22), allDay: false, notes: 'Seat 32A\n\n✈ somebody’s own line → here', flight: { from: 'YYZ', to: 'LHR', fromZone: 'America/Toronto', toZone: 'Europe/London' } };
+    const save = run([e], [], {}).pushes[0] as { save: { notes?: string } };
+    expect(save.save.notes).toBe('Seat 32A\n\n✈ YYZ → LHR');
+  });
+});
+
+describe('a series that repeats on another place’s clock', () => {
+  const e = { id: 'x', calendarId: CAL, title: 'London call', start: t(20, 9), end: t(20, 10), timeZone: 'Europe/London' } as CalEvent;
+  const rec = { freq: 'weekly', interval: 1 } as CalEvent['recurrence'];
+  it('is saved with its zone; a single event or an all-day one is not', () => {
+    expect(toSave({ ...e, recurrence: rec }, 'ICLOUD-1', decodeEvent).tz).toBe('Europe/London');
+    expect(toSave(e, 'ICLOUD-1', decodeEvent).tz).toBeUndefined();
+    expect(toSave({ ...e, recurrence: rec, allDay: true }, 'ICLOUD-1', decodeEvent).tz).toBeUndefined();
   });
 });

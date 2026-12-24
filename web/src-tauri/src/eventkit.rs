@@ -5,16 +5,16 @@
 #![cfg(target_os = "macos")]
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{Bool, NSObjectProtocol};
-use objc2::sel;
+use objc2::{msg_send, sel};
 use objc2::AnyThread;
 use objc2_app_kit::NSColorSpace;
 use objc2_event_kit::{
   EKAlarm, EKAuthorizationStatus, EKCalendar, EKEntityType, EKEvent, EKEventStore, EKRecurrenceDayOfWeek, EKRecurrenceEnd,
   EKRecurrenceFrequency, EKRecurrenceRule, EKSpan, EKWeekday,
 };
-use objc2_foundation::{NSArray, NSDate, NSError, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDate, NSError, NSNumber, NSString, NSTimeZone, NSURL};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -55,7 +55,7 @@ pub struct EkRule {
   by_month_day: Vec<i64>, // monthly on these days of the month (-1: the last)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct EkSave {
   ext: Option<String>, // None: a new event
   occ: Option<f64>,
@@ -68,6 +68,8 @@ pub struct EkSave {
   notes: Option<String>,
   url: Option<String>,
   rule: Option<EkRule>, // a new repeating event
+  #[serde(default)]
+  tz: Option<String>, // …and the time zone whose clock it repeats on ("Europe/London")
   alarms: Option<Vec<f64>>, // minutes before the start; None: leave the event's alarms as they are
 }
 
@@ -82,6 +84,66 @@ fn ns(s: &str) -> Retained<NSString> {
 }
 fn err(e: Retained<NSError>) -> String {
   e.localizedDescription().to_string()
+}
+
+// EventKit's headers leave these "unspecified" about being nil, the bindings take that as never nil, and a nil one
+// would stop the whole app (a panic aborts it) at every look at the calendars: an event with no title, or one whose
+// dates a server sent broken. Asked for here in a way that takes nil for an answer.
+fn title_of(e: &EKEvent) -> String {
+  let t: Option<Retained<NSString>> = unsafe { msg_send![e, title] };
+  t.map(|s| s.to_string()).unwrap_or_default()
+}
+fn start_of(e: &EKEvent) -> Option<f64> {
+  let d: Option<Retained<NSDate>> = unsafe { msg_send![e, startDate] };
+  d.map(|d| ms(&d)).filter(|t| t.is_finite())
+}
+fn end_of(e: &EKEvent) -> Option<f64> {
+  let d: Option<Retained<NSDate>> = unsafe { msg_send![e, endDate] };
+  d.map(|d| ms(&d)).filter(|t| t.is_finite())
+}
+fn text(s: Option<Retained<NSString>>) -> Option<String> {
+  s.map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+
+/// An invitation from someone else (it has guests, and its organiser isn't you). Changing or deleting one from here
+/// would answer the organiser on your behalf — a decline, or a change they'd be told of — without the question the
+/// Calendar app asks first. Only its reminders are yours to set.
+fn invitation(e: &EKEvent) -> bool {
+  unsafe { e.hasAttendees() && e.organizer().is_some_and(|o| !o.isCurrentUser()) }
+}
+const INVITATION: &str = "it's an invitation from someone else — change, decline or delete it in the Calendar app";
+
+/// How many times a store had to be opened again before it knew the calendars (the self-test reports it).
+static WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A new store for one call. macOS lets a program hold only about a dozen at a time: each is a connection to the
+/// Calendar database, and one opened past the limit silently knows no calendars and no events. A store is let go
+/// only when the autorelease pool it was made in drains — and the worker threads these calls run on have none of
+/// their own — so every call below runs in a pool (`pooled`). Without that, the twelfth call in quick succession (a
+/// series pushed with its changed days, a first sync) failed with "that calendar is gone", a delete answered "already
+/// gone" without deleting, and a look at the calendars came back empty: their events vanished from Worldline until
+/// the next look. As a second guard, a store that knows no calendars at all is opened again, for up to 2.5 s.
+fn open() -> Retained<EKEventStore> {
+  unsafe {
+    let mut store = EKEventStore::new();
+    if status() != "full" {
+      return store;
+    }
+    for _ in 0..10 {
+      if store.calendarsForEntityType(EKEntityType::Event).count() > 0 {
+        break;
+      }
+      WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      std::thread::sleep(std::time::Duration::from_millis(250));
+      store = EKEventStore::new();
+    }
+    store
+  }
+}
+
+/// Run one call in its own autorelease pool, so the store it opens is closed when it returns (see `open`).
+fn pooled<T>(f: impl FnOnce() -> T) -> T {
+  autoreleasepool(|_| f())
 }
 
 fn status_name(s: EKAuthorizationStatus) -> &'static str {
@@ -100,6 +162,9 @@ pub fn status() -> String {
 
 /// Ask for full access (macOS shows its dialog once). Waits for the answer.
 pub fn request() -> Result<String, String> {
+  pooled(request_now)
+}
+fn request_now() -> Result<String, String> {
   let store = unsafe { EKEventStore::new() };
   let (tx, rx) = std::sync::mpsc::channel::<bool>();
   let block = RcBlock::new(move |granted: Bool, _e: *mut NSError| {
@@ -119,8 +184,8 @@ pub fn request() -> Result<String, String> {
 
 fn hex(cal: &EKCalendar) -> String {
   unsafe {
-    let c = cal.color();
-    match c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
+    let c: Option<Retained<objc2_app_kit::NSColor>> = msg_send![cal, color]; // (nil for some calendars: see title_of)
+    match c.and_then(|c| c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())) {
       Some(c) => {
         let to = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
         format!("#{:02x}{:02x}{:02x}", to(c.redComponent()), to(c.greenComponent()), to(c.blueComponent()))
@@ -131,15 +196,21 @@ fn hex(cal: &EKCalendar) -> String {
 }
 
 pub fn calendars() -> Vec<EkCal> {
+  pooled(calendars_now)
+}
+fn calendars_now() -> Vec<EkCal> {
   unsafe {
-    let store = EKEventStore::new();
+    let store = open();
     store
       .calendarsForEntityType(EKEntityType::Event)
       .to_vec()
       .iter()
       .map(|c| EkCal {
         id: c.calendarIdentifier().to_string(),
-        title: c.title().to_string(),
+        title: {
+          let t: Option<Retained<NSString>> = msg_send![&**c, title];
+          t.map(|s| s.to_string()).unwrap_or_default()
+        },
         color: hex(c),
         account: c.source().map(|s| s.title().to_string()).unwrap_or_else(|| "On My Mac".into()),
         writable: c.allowsContentModifications(),
@@ -155,17 +226,19 @@ fn find_calendars(store: &EKEventStore, ids: &[String]) -> Vec<Retained<EKCalend
 fn to_event(e: &EKEvent) -> Option<EkEvent> {
   unsafe {
     let ext = e.eventIdentifier()?.to_string();
-    let start = ms(&e.startDate());
+    // (an event without a start or an end isn't shown — and no longer stops the app)
+    let start = start_of(e)?;
+    let end = end_of(e)?.max(start);
     Some(EkEvent {
       ext,
       occ: e.occurrenceDate().map(|d| ms(&d)).unwrap_or(start),
       calendar: e.calendar()?.calendarIdentifier().to_string(),
-      title: e.title().to_string(),
+      title: title_of(e),
       start,
-      end: ms(&e.endDate()),
+      end,
       all_day: e.isAllDay(),
-      location: e.location().map(|s| s.to_string()).filter(|s| !s.is_empty()),
-      notes: e.notes().map(|s| s.to_string()).filter(|s| !s.is_empty()),
+      location: text(e.location()),
+      notes: text(e.notes()),
       url: e.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()),
       recurring: e.hasRecurrenceRules() || e.isDetached(),
     })
@@ -173,11 +246,14 @@ fn to_event(e: &EKEvent) -> Option<EkEvent> {
 }
 
 pub fn events(from: f64, to: f64, calendar_ids: Vec<String>) -> Vec<EkEvent> {
+  pooled(|| events_now(from, to, calendar_ids))
+}
+fn events_now(from: f64, to: f64, calendar_ids: Vec<String>) -> Vec<EkEvent> {
   if !sane_time(from) || !sane_time(to) || to < from {
     return vec![];
   }
   unsafe {
-    let store = EKEventStore::new();
+    let store = open();
     let cals = find_calendars(&store, &calendar_ids);
     if cals.is_empty() {
       return vec![];
@@ -198,15 +274,28 @@ fn occurrence(store: &EKEventStore, ext: &str, occ: f64, calendar: &str) -> Opti
     if occ == 0.0 || !(first.hasRecurrenceRules() || first.isDetached()) {
       return Some(first); // a one-off event: its identifier alone
     }
-    let first_occ = first.occurrenceDate().map(|d| ms(&d)).unwrap_or_else(|| ms(&first.startDate()));
-    if (first_occ - occ).abs() < 1000.0 {
+    let first_occ = first.occurrenceDate().map(|d| ms(&d)).or_else(|| start_of(&first));
+    if first_occ.is_some_and(|f| (f - occ).abs() < 1000.0) {
       return Some(first);
     }
     let cals = find_calendars(store, &[calendar.to_string()]);
-    let pred = store.predicateForEventsWithStartDate_endDate_calendars(&date(occ - 86_400_000.0), &date(occ + 2.0 * 86_400_000.0), Some(&NSArray::from_retained_slice(&cals)));
-    store.eventsMatchingPredicate(&pred).to_vec().into_iter().find(|e| {
-      e.eventIdentifier().map(|i| i.to_string() == ext).unwrap_or(false) && e.occurrenceDate().map(|d| (ms(&d) - occ).abs() < 1000.0).unwrap_or(false)
-    })
+    if cals.is_empty() {
+      return None;
+    }
+    let cals = NSArray::from_retained_slice(&cals);
+    let find = |from: f64, to: f64| {
+      let pred = store.predicateForEventsWithStartDate_endDate_calendars(&date(from), &date(to), Some(&cals));
+      store.eventsMatchingPredicate(&pred).to_vec().into_iter().find(|e| {
+        e.eventIdentifier().map(|i| i.to_string() == ext).unwrap_or(false) && e.occurrenceDate().map(|d| (ms(&d) - occ).abs() < 1000.0).unwrap_or(false)
+      })
+    };
+    const DAY: f64 = 86_400_000.0;
+    // Where the series puts it — or, if it isn't there, wherever it was moved to: EventKit looks events up by where
+    // they are now, so an occurrence moved more than a couple of days from its own date isn't in the first stretch.
+    // (On the calendar this was tried on, a moved occurrence has an identifier of its own and is found by it,
+    // above; this is for an account whose moved occurrences keep the series' identifier. Two stretches of two years:
+    // the most EventKit searches at once is four.)
+    find(occ - DAY, occ + 2.0 * DAY).or_else(|| find(occ - 730.0 * DAY, occ - DAY)).or_else(|| find(occ + 2.0 * DAY, occ + 730.0 * DAY))
   }
 }
 
@@ -277,9 +366,12 @@ pub fn check(s: &EkSave) -> Result<(), String> {
 
 /// Save one occurrence (or a new event); returns its identifier.
 pub fn save(s: EkSave) -> Result<String, String> {
+  pooled(|| save_now(s))
+}
+fn save_now(s: EkSave) -> Result<String, String> {
   check(&s)?;
   unsafe {
-    let store = EKEventStore::new();
+    let store = open();
     let cal = store.calendarWithIdentifier(&ns(&s.calendar)).ok_or("That calendar is gone from this Mac")?;
     if !cal.allowsContentModifications() {
       return Err("That calendar is read-only in the Calendar app".into());
@@ -288,32 +380,77 @@ pub fn save(s: EkSave) -> Result<String, String> {
       (Some(ext), Some(occ)) => occurrence(&store, ext, occ, &s.calendar).ok_or("That event is gone from the Calendar app")?,
       _ => EKEvent::eventWithEventStore(&store),
     };
-    ev.setCalendar(Some(&cal));
-    ev.setTitle(Some(&ns(&s.title)));
-    ev.setAllDay(s.all_day);
-    ev.setStartDate(Some(&date(s.start)));
-    ev.setEndDate(Some(&date(if s.all_day { s.end - 1000.0 } else { s.end })));
-    ev.setLocation(s.location.as_deref().map(ns).as_deref());
-    ev.setNotes(s.notes.as_deref().map(ns).as_deref());
+    // Only what differs is written. Setting a field to what it already is isn't nothing to EventKit: writing the
+    // place again throws away its map pin, and saving an untouched occurrence still cuts it out of its series.
+    let is_new = s.ext.is_none() || s.occ.is_none();
+    let end = if s.all_day { s.end - 1000.0 } else { s.end };
+    let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1000.0);
+    let d_cal = is_new || ev.calendar().map(|c| c.calendarIdentifier().to_string()).as_deref() != Some(s.calendar.as_str());
+    let d_title = is_new || title_of(&ev) != s.title;
+    let d_all_day = is_new || ev.isAllDay() != s.all_day;
+    let d_start = is_new || d_all_day || !near(start_of(&ev), s.start);
+    let d_end = is_new || d_all_day || !near(end_of(&ev), end);
+    let d_location = is_new || text(ev.location()) != s.location.clone().filter(|x| !x.is_empty());
+    let d_notes = is_new || text(ev.notes()) != s.notes.clone().filter(|x| !x.is_empty());
     // (a link EventKit can't read leaves the event's link as it was, rather than clearing it)
     // (none sent: the event keeps its link, which may be one Worldline doesn't show — message:, maps:; "" clears it)
-    match s.url.as_deref() {
-      None => {}
-      Some("") => ev.setURL(None),
-      Some(u) => {
-        if let Some(url) = NSURL::URLWithString(&ns(u)) {
-          ev.setURL(Some(&url));
-        }
-      }
-    }
+    let has_url = ev.URL().and_then(|u| u.absoluteString()).map(|x| x.to_string());
+    let url = match s.url.as_deref() {
+      None => None,
+      Some("") => has_url.is_some().then_some(None),
+      Some(u) => NSURL::URLWithString(&ns(u)).filter(|_| has_url.as_deref() != Some(u)).map(Some),
+    };
     // (Worldline's reminders, written into the event: the Calendar app, and the iPhone through iCloud, remind you
     // even when Worldline isn't open)
-    if let Some(mins) = &s.alarms {
-      let alarms: Vec<Retained<EKAlarm>> = mins.iter().take(5).map(|m| unsafe { EKAlarm::alarmWithRelativeOffset(-m * 60.0) }).collect();
-      unsafe { ev.setAlarms(Some(&NSArray::from_retained_slice(&alarms))) };
+    let alarms = s.alarms.as_ref().map(|mins| mins.iter().take(5).map(|m| -m * 60.0).collect::<Vec<f64>>()).filter(|want| {
+      let mut have: Vec<f64> = ev.alarms().map(|a| a.to_vec().iter().map(|x| x.relativeOffset()).collect()).unwrap_or_default();
+      let mut want = want.clone();
+      have.sort_by(f64::total_cmp);
+      want.sort_by(f64::total_cmp);
+      is_new || have.len() != want.len() || have.iter().zip(&want).any(|(a, b)| (a - b).abs() > 1.0)
+    });
+    let content = d_cal || d_title || d_all_day || d_start || d_end || d_location || d_notes || url.is_some();
+    if !is_new && content && invitation(&ev) {
+      return Err(format!("“{}” wasn't changed: {INVITATION}", s.title));
     }
-    if s.ext.is_none() {
+    if !content && alarms.is_none() {
+      // nothing to write
+      return ev.eventIdentifier().map(|i| i.to_string()).ok_or_else(|| "The Calendar app gave that event no identifier".into());
+    }
+    if d_cal {
+      ev.setCalendar(Some(&cal));
+    }
+    if d_title {
+      ev.setTitle(Some(&ns(&s.title)));
+    }
+    if d_all_day {
+      ev.setAllDay(s.all_day);
+    }
+    if d_start || d_end {
+      // (both, start first: EventKit keeps an event's length when only its start is set)
+      ev.setStartDate(Some(&date(s.start)));
+      ev.setEndDate(Some(&date(end)));
+    }
+    if d_location {
+      ev.setLocation(s.location.as_deref().filter(|x| !x.is_empty()).map(ns).as_deref());
+    }
+    if d_notes {
+      ev.setNotes(s.notes.as_deref().filter(|x| !x.is_empty()).map(ns).as_deref());
+    }
+    if let Some(u) = url {
+      ev.setURL(u.as_deref());
+    }
+    if let Some(offsets) = alarms {
+      let alarms: Vec<Retained<EKAlarm>> = offsets.iter().map(|o| EKAlarm::alarmWithRelativeOffset(*o)).collect();
+      ev.setAlarms(Some(&NSArray::from_retained_slice(&alarms)));
+    }
+    if is_new {
       if let Some(r) = &s.rule {
+        // (left unset, the Calendar app repeats it on this Mac's clock: a London series was an hour off in the weeks
+        // when only one of the two places had changed its clocks. A name macOS doesn't know leaves it as it was)
+        if let Some(z) = s.tz.as_deref().and_then(|z| NSTimeZone::timeZoneWithName(&ns(z))) {
+          ev.setTimeZone(Some(&z));
+        }
         ev.addRecurrenceRule(&rule(r));
       }
     }
@@ -324,15 +461,19 @@ pub fn save(s: EkSave) -> Result<String, String> {
 
 /// Delete one occurrence.
 pub fn delete(ext: String, occ: f64, calendar: String) -> Result<(), String> {
+  pooled(|| delete_now(ext, occ, calendar))
+}
+fn delete_now(ext: String, occ: f64, calendar: String) -> Result<(), String> {
   if !(occ == 0.0 || sane_time(occ)) {
     return Err("That event's time isn't valid".into());
   }
   unsafe {
-    let store = EKEventStore::new();
+    let store = open();
     if store.calendarWithIdentifier(&ns(&calendar)).is_some_and(|c| !c.allowsContentModifications()) {
       return Err("That calendar is read-only in the Calendar app".into());
     }
     match occurrence(&store, &ext, occ, &calendar) {
+      Some(ev) if invitation(&ev) => Err(format!("“{}” wasn't deleted: {INVITATION}", title_of(&ev))),
       Some(ev) => store.removeEvent_span_commit_error(&ev, EKSpan::ThisEvent, true).map_err(err),
       None => Ok(()), // already gone
     }
@@ -343,8 +484,259 @@ pub fn delete(ext: String, occ: f64, calendar: String) -> Result<(), String> {
 mod tests {
   use super::*;
   fn ev(start: f64, end: f64) -> EkSave {
-    EkSave { ext: None, occ: None, calendar: "c".into(), title: "t".into(), start, end, all_day: false, location: None, notes: None, url: None, rule: None, alarms: None }
+    EkSave { ext: None, occ: None, calendar: "c".into(), title: "t".into(), start, end, all_day: false, location: None, notes: None, url: None, rule: None, tz: None, alarms: None }
   }
+  // ---- Against the real Calendar app (ignored in the ordinary run). macOS only asks for the Calendars permission on
+  // behalf of an app bundle that says why it wants it, so this test binary is run from inside one — scripts/calendar-selftest.sh
+  // builds the bundle and starts it. It reads every calendar, then makes a test event and a test series in the default
+  // calendar (June 2030), changes, moves and deletes them, and sweeps up anything of its own that's left.
+  const TEST_TITLE: &str = "Worldline self-test (safe to delete)";
+  const T0: f64 = 1906729200000.0; // 2030-06-03 15:00 UTC
+  const HOUR: f64 = 3_600_000.0;
+  const DAY: f64 = 86_400_000.0;
+
+  struct Seen {
+    title: String,
+    start: f64,
+    end: f64,
+    location: Option<String>,
+    alarms: usize,
+    modified: Option<f64>,
+  }
+  fn look(ext: &str, occ: f64, cal: &str) -> Option<Seen> {
+    pooled(|| unsafe {
+      let store = open();
+      occurrence(&store, ext, occ, cal).map(|e| Seen {
+        title: title_of(&e),
+        start: start_of(&e).unwrap_or(0.0),
+        end: end_of(&e).unwrap_or(0.0),
+        location: text(e.location()),
+        alarms: e.alarms().map(|a| a.count()).unwrap_or(0),
+        modified: e.lastModifiedDate().map(|d| ms(&d)),
+      })
+    })
+  }
+  /// The test's own events still in the Calendar app (whatever went wrong above): removed. Returns how many.
+  fn sweep() -> usize {
+    unsafe {
+      let mut removed = 0;
+      for _ in 0..3 {
+        let n = pooled(|| {
+          let store = open();
+          let cals = store.calendarsForEntityType(EKEntityType::Event);
+          let pred = store.predicateForEventsWithStartDate_endDate_calendars(&date(T0 - 10.0 * DAY), &date(T0 + 90.0 * DAY), Some(&cals));
+          let mine: Vec<Retained<EKEvent>> = store.eventsMatchingPredicate(&pred).to_vec().into_iter().filter(|e| title_of(e).starts_with(TEST_TITLE)).collect();
+          mine.iter().filter(|e| store.removeEvent_span_commit_error(e, EKSpan::ThisEvent, true).is_ok()).count()
+        });
+        if n == 0 {
+          break;
+        }
+        removed += n;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+      }
+      removed
+    }
+  }
+  /// What a store opened this instant sees (no waiting): how many calendars, and whether `cal` is one of them.
+  fn raw_view(cal: &str) -> String {
+    pooled(|| unsafe {
+      let store = EKEventStore::new();
+      format!("{} calendars, the test calendar {}", store.calendarsForEntityType(EKEntityType::Event).count(), if store.calendarWithIdentifier(&ns(cal)).is_some() { "there" } else { "missing" })
+    })
+  }
+  /// A save or delete that failed: say what a new store sees over the next two seconds, then try once more.
+  fn again<T>(what: &str, cal: &str, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    match f() {
+      Ok(x) => Ok(x),
+      Err(e) => {
+        println!("  !!   {what} failed: {e}");
+        for ms in [0u64, 500, 1000, 2000] {
+          std::thread::sleep(std::time::Duration::from_millis(if ms == 0 { 0 } else { 500 }));
+          println!("  !!   a store opened {ms} ms later sees: {}", raw_view(cal));
+        }
+        f()
+      }
+    }
+  }
+
+  fn roundtrip(fails: &mut Vec<String>) -> Result<(), String> {
+    let mut check = |ok: bool, what: &str| {
+      println!("  {} {what}", if ok { "ok  " } else { "FAIL" });
+      if !ok {
+        fails.push(what.to_string());
+      }
+    };
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+
+    // -- reading: every calendar, every event from two months back to about a year ahead
+    let cals = calendars();
+    println!("calendars: {} ({} writable, {} without a name)", cals.len(), cals.iter().filter(|c| c.writable).count(), cals.iter().filter(|c| c.title.is_empty()).count());
+    let ids: Vec<String> = cals.iter().map(|c| c.id.clone()).collect();
+    let t = std::time::Instant::now();
+    let evs = events(now - 60.0 * DAY, now + 400.0 * DAY, ids.clone());
+    println!(
+      "events in the window: {} ({} repeating, {} all-day, {} untitled), read in {} ms",
+      evs.len(),
+      evs.iter().filter(|e| e.recurring).count(),
+      evs.iter().filter(|e| e.all_day).count(),
+      evs.iter().filter(|e| e.title.is_empty()).count(),
+      t.elapsed().as_millis()
+    );
+    check(evs.iter().all(|e| e.end >= e.start && sane_time(e.start)), "every event read has sane times");
+    let invited = pooled(|| unsafe {
+      let store = open();
+      let all = find_calendars(&store, &ids);
+      let pred = store.predicateForEventsWithStartDate_endDate_calendars(&date(now - 60.0 * DAY), &date(now + 400.0 * DAY), Some(&NSArray::from_retained_slice(&all)));
+      store.eventsMatchingPredicate(&pred).to_vec().iter().filter(|e| invitation(e)).count()
+    });
+    println!("of those, invitations from someone else (left alone by Worldline from now on): {invited}");
+
+    // -- writing: a test event in the default calendar
+    let (cal, cal_title) = pooled(|| unsafe {
+      let store = open();
+      let c = store.defaultCalendarForNewEvents().filter(|c| c.allowsContentModifications()).ok_or("no writable default calendar")?;
+      let t: Option<Retained<NSString>> = msg_send![&*c, title];
+      Ok::<_, String>((c.calendarIdentifier().to_string(), t.map(|s| s.to_string()).unwrap_or_default()))
+    })?;
+    println!("test calendar: “{cal_title}”");
+    let base = EkSave {
+      ext: None,
+      occ: None,
+      calendar: cal.clone(),
+      title: TEST_TITLE.into(),
+      start: T0,
+      end: T0 + HOUR,
+      all_day: false,
+      location: Some("Room 1210 (test)".into()),
+      notes: Some("Made by Worldline's self-test; deleted again a moment later.".into()),
+      url: None,
+      rule: None, tz: None,
+      alarms: Some(vec![30.0]),
+    };
+    println!("a single event:");
+    let id = again("a save", &cal, || save(base.clone()))?;
+    pause();
+    let a = look(&id, 0.0, &cal).ok_or("the new event can't be found again")?;
+    check(a.title == TEST_TITLE && a.start == T0 && a.end == T0 + HOUR, "made, with its title and times");
+    check(a.location.as_deref() == Some("Room 1210 (test)") && a.alarms == 1, "…its place and its one reminder");
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let same = EkSave { ext: Some(id.clone()), occ: Some(0.0), ..base.clone() };
+    check(again("a save", &cal, || save(same.clone()))? == id, "saved again unchanged: the same event");
+    pause();
+    let b = look(&id, 0.0, &cal).ok_or("gone after an unchanged save")?;
+    check(b.modified == a.modified, "…and nothing was written (its last-modified time is untouched)");
+    again("a save", &cal, || save(EkSave { title: format!("{TEST_TITLE} — moved"), start: T0 + 2.0 * DAY, end: T0 + 2.0 * DAY + HOUR, ..same.clone() }))?;
+    pause();
+    let c = look(&id, 0.0, &cal).ok_or("gone after being moved")?;
+    check(c.title.ends_with("moved") && c.start == T0 + 2.0 * DAY && c.end == c.start + HOUR, "renamed and moved two days");
+    check(c.location.as_deref() == Some("Room 1210 (test)") && c.alarms == 1, "…its place and reminder as they were");
+    again("a save", &cal, || save(EkSave { title: format!("{TEST_TITLE} — moved"), start: T0 + 2.0 * DAY, end: T0 + 2.0 * DAY + HOUR, alarms: Some(vec![]), ..same.clone() }))?;
+    pause();
+    check(look(&id, 0.0, &cal).is_some_and(|x| x.alarms == 0), "reminder turned off");
+    again("a delete", &cal, || delete(id.clone(), 0.0, cal.clone()))?;
+    pause();
+    check(look(&id, 0.0, &cal).is_none(), "deleted");
+    check(again("a delete", &cal, || delete(id.clone(), 0.0, cal.clone())).is_ok(), "deleting it again is no error");
+
+    // -- a weekly series of four, one occurrence moved five days
+    println!("a weekly series:");
+    let s0 = T0 + 7.0 * DAY;
+    let rule = EkRule { freq: "weekly".into(), interval: 1, by_day: vec![], until: Some(s0 + 22.0 * DAY), nth: None, nths: vec![], by_month_day: vec![] };
+    let sid = again("a save", &cal, || save(EkSave { start: s0, end: s0 + HOUR, rule: Some(rule.clone()), alarms: None, ..base.clone() }))?;
+    pause();
+    let mine = |cal: &str| -> Vec<EkEvent> { events(s0 - DAY, s0 + 60.0 * DAY, vec![cal.to_string()]).into_iter().filter(|e| e.title.starts_with(TEST_TITLE)).collect() };
+    let occs = mine(&cal);
+    check(occs.len() == 4 && occs.iter().all(|e| e.ext == sid && e.recurring), "made: four occurrences under one identifier");
+    let o2 = s0 + 7.0 * DAY;
+    let moved_to = o2 + 5.0 * DAY;
+    let rid = again("a save", &cal, || save(EkSave { ext: Some(sid.clone()), occ: Some(o2), title: format!("{TEST_TITLE} — moved occurrence"), start: moved_to, end: moved_to + HOUR, alarms: None, ..base.clone() }))?;
+    pause();
+    let after = mine(&cal);
+    let m = after.iter().find(|e| (e.start - moved_to).abs() < 1000.0).ok_or("the moved occurrence isn't where it was put")?;
+    println!("  (the moved occurrence's identifier is {} the series'; the save returned {})", if m.ext == sid { "the same as" } else { "different from" }, if rid == sid { "the series' identifier" } else { "another one" });
+    check(after.len() == 4 && (m.occ - o2).abs() < 1000.0, "second occurrence moved five days; it still answers to its own date");
+    let (m_ext, m_occ) = (m.ext.clone(), m.occ);
+    let found = look(&m_ext, m_occ, &cal);
+    check(found.as_ref().is_some_and(|x| (x.start - moved_to).abs() < 1000.0), "the moved occurrence is found again, five days from its own date");
+    again("a save", &cal, || save(EkSave { ext: Some(m_ext.clone()), occ: Some(m_occ), title: format!("{TEST_TITLE} — moved occurrence, edited"), start: moved_to, end: moved_to + HOUR, alarms: None, ..base.clone() }))?;
+    pause();
+    check(look(&m_ext, m_occ, &cal).is_some_and(|x| x.title.ends_with("edited")), "…and can be changed");
+    again("a delete", &cal, || delete(m_ext.clone(), m_occ, cal.clone()))?;
+    pause();
+    let rest = mine(&cal);
+    check(rest.len() == 3 && rest.iter().all(|e| (e.occ - o2).abs() > 1000.0), "…and deleted: three left, the others untouched");
+    for e in &rest {
+      again("a delete", &cal, || delete(e.ext.clone(), e.occ, cal.clone()))?;
+    }
+    pause();
+    check(mine(&cal).is_empty(), "the rest deleted one by one: the series is gone");
+    Ok(())
+  }
+
+  /// Only the clean-up, and a count of what is still there afterwards (0).
+  #[test]
+  #[ignore]
+  fn real_calendar_sweep() {
+    if status() != "full" {
+      println!("RESULT: skipped — no access to the calendars");
+      return;
+    }
+    println!("test events found and removed: {}", sweep());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let left = sweep();
+    println!("test events still there after that: {left}");
+    println!("RESULT: {}", if left == 0 { "ok" } else { "FAILED" });
+  }
+
+  #[test]
+  #[ignore]
+  fn real_calendar_roundtrip() {
+    let in_bundle = std::env::current_exe().map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/")).unwrap_or(false);
+    let mut access = status();
+    println!("calendar access: {access}");
+    if access == "notDetermined" && in_bundle {
+      access = request().unwrap_or_else(|e| e);
+      println!("after asking: {access}");
+    }
+    if access != "full" {
+      println!("RESULT: skipped — no access to the calendars (run it with scripts/calendar-selftest.sh, and allow it)");
+      return;
+    }
+    println!("left over from an earlier run, removed first: {}", sweep());
+    let mut fails = vec![];
+    let done = roundtrip(&mut fails);
+    println!("left behind by the test and removed at the end: {}", sweep());
+    println!("times a store had to be opened again before it knew the calendars: {}", WAITS.load(std::sync::atomic::Ordering::Relaxed));
+    // many calls in a row, as a big push makes them: each still sees the calendars
+    let n = calendars().len();
+    let steady = (0..60).all(|_| calendars().len() == n && n > 0);
+    println!("  {} sixty more calls in a row each see all {n} calendars", if steady { "ok  " } else { "FAIL" });
+    if !steady {
+      fails.push("many calls in a row".into());
+    }
+    // the control, last (it uses the connections up for good): stores opened and never let go
+    let mut held = vec![];
+    let kept: Vec<usize> = (0..16)
+      .map(|_| unsafe {
+        let store = EKEventStore::new();
+        let n = store.calendarsForEntityType(EKEntityType::Event).count();
+        held.push(store);
+        n
+      })
+      .collect();
+    match kept.iter().position(|c| *c == 0) {
+      Some(i) => println!("(control: opened without being let go, store number {} is the first to know no calendars)", i + 1),
+      None => println!("(control: sixteen stores opened without being let go all knew the calendars)"),
+    }
+    match (&done, fails.is_empty()) {
+      (Ok(()), true) => println!("RESULT: ok"),
+      (Err(e), _) => println!("RESULT: FAILED — stopped at: {e} ({} checks failed before that)", fails.len()),
+      (Ok(()), false) => println!("RESULT: FAILED — {}", fails.join("; ")),
+    }
+    assert!(done.is_ok() && fails.is_empty());
+  }
+
   #[test]
   fn checks_what_it_is_asked_to_save() {
     assert!(check(&ev(1.7e12, 1.7e12 + 3.6e6)).is_ok());

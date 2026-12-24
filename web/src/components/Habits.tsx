@@ -9,7 +9,7 @@ import { expand } from '../lib/recurrence';
 import type { CalEvent } from '../data/types';
 import {
   HABIT_TEMPLATES, SKIP, amountOn, bestStreak, calendarCredit, canMatch, firstDay, habitsCsv, dateOfDay, dayOf, dayValue, describeAmount, describeGoal, isSkipped,
-  periodProgress, strength, strengthSeries, streak, sumBetween, totals, weekStart, weekdayRates, yearGrid, yearWeeks,
+  meets, periodProgress, strength, strengthSeries, streak, sumBetween, totals, weekStart, weekdayRates, yearGrid, yearWeeks,
   type Bucket, type Credit, type Habit, type HabitLog,
 } from '../lib/habits';
 import { epochDay } from '../lib/zone';
@@ -50,17 +50,17 @@ function habitEvents(events: CalEvent[], words: string, since: number, today: nu
 }
 
 /** The habits' stats: the sidebar's badge and card both show them — worked out once for both. */
-let lastStats: { habits: Habit[]; log: HabitLog; past: CalEvent[]; now: number; today: number; stats: HabitStatRow[] } | null = null;
+let lastStats: { habits: Habit[]; log: HabitLog; past: CalEvent[]; now: number; today: number; fromCal: string; stats: HabitStatRow[] } | null = null;
 type HabitStatRow = { h: Habit; auto: ReturnType<typeof calendarCredit>; progress: ReturnType<typeof periodProgress>; met: boolean; rest: boolean; strength: number; streak: number };
-function habitStats(habits: Habit[], log: HabitLog, past: CalEvent[], now: number, today: number): HabitStatRow[] {
+function habitStats(habits: Habit[], log: HabitLog, past: CalEvent[], now: number, today: number, fromCal: string): HabitStatRow[] {
   const c = lastStats;
-  if (c && c.habits === habits && c.log === log && c.past === past && c.now === now && c.today === today) return c.stats;
+  if (c && c.habits === habits && c.log === log && c.past === past && c.now === now && c.today === today && c.fromCal === fromCal) return c.stats;
   const stats = habits.map((h) => {
     const auto = calendarCredit(h, past, now);
     const p = periodProgress(h, log, auto, today);
-    return { h, auto, progress: p, met: p.done >= p.goal, rest: isSkipped(h, log, today), strength: strength(h, log, auto, today), streak: streak(h, log, auto, today) };
+    return { h, auto, progress: p, met: meets(h, p.done), rest: isSkipped(h, log, today), strength: strength(h, log, auto, today), streak: streak(h, log, auto, today) };
   });
-  lastStats = { habits, log, past, now, today, stats };
+  lastStats = { habits, log, past, now, today, fromCal, stats };
   return stats;
 }
 
@@ -75,7 +75,9 @@ export function useHabitStats() {
   const since = useMemo(() => Math.min(today - 371, ...habits.map((h) => dayOf(h.createdAt))), [habits, today]);
   const words = habits.map((h) => (h.match ?? '').trim().toLowerCase()).filter(Boolean).join('\u0001');
   const past = useMemo(() => habitEvents(events, words, since, today), [events, words, since, today]);
-  const stats = useMemo(() => habitStats(habits, log, past, now, today), [habits, log, past, now, today]);
+  // (Settings → "Let calendar events count": switching it changes every tick and streak at once, not a minute later)
+  const fromCal = useStore((s) => `${s.settings.habitsFromCalendar}|${s.settings.weekStartsOn}`); // (…and the week's first day)
+  const stats = useMemo(() => habitStats(habits, log, past, now, today, fromCal), [habits, log, past, now, today, fromCal]);
   return { stats, active: stats.filter((s) => !s.h.archived), today, log, past };
 }
 export type HabitStat = ReturnType<typeof useHabitStats>['stats'][number];
@@ -198,7 +200,7 @@ export function HabitsCardBody({ onNew }: { onNew: () => void }) {
                 aria-checked={keptToday}
                 aria-label={h.kind === 'avoid' ? `${h.title}: kept it today` : `${h.title}: done today`}
                 title={h.kind === 'avoid' ? (keptToday ? 'Kept it today — tap if you slipped' : 'Slipped today — tap to undo') : keptToday ? 'Done today — tap to undo' : 'Mark done today'}
-                onClick={() => st().setHabitAmount(h.id, today, h.kind === 'avoid' ? (keptToday ? 1 : 0) : keptToday ? 0 : 1)}
+                onClick={() => st().setHabitAmount(h.id, today, h.kind === 'avoid' ? (keptToday ? 1 : 0) : keptToday ? 0 : 1, s.auto.has(today))}
               >
                 {keptToday && <Check size={11} />}
               </button>
@@ -310,7 +312,7 @@ export function HabitsPage() {
   );
 }
 
-/** This week, Mon–Sun. Daily check habits cycle done → rest day → empty; count habits pick the day to enter. */
+/** This week. Daily check habits cycle done → rest day → empty; count habits pick the day to enter. */
 function WeekStrip({ s, today, log, sel, onSel }: { s: HabitStat; today: number; log: HabitLog; sel: number; onSel: (d: number) => void }) {
   const { h, auto } = s;
   const st = useStore.getState;
@@ -318,10 +320,10 @@ function WeekStrip({ s, today, log, sel, onSel }: { s: HabitStat; today: number;
   const first = firstDay(h, log, auto);
   const tap = (d: number) => {
     if (h.kind === 'count') return onSel(d);
-    const v = log[h.id]?.[d] ?? 0;
+    const v = log[h.id]?.[d] ?? (h.kind === 'check' && auto.has(d) ? 1 : 0); // (what the day shows: the calendar's tick too)
     if (h.kind === 'avoid') return st().setHabitAmount(h.id, d, v > 0 ? 0 : 1); // a slip, or not
     // done → rest day (daily habits only) → empty
-    st().setHabitAmount(h.id, d, v > 0 ? (h.period === 'day' ? SKIP : 0) : v < 0 ? 0 : 1);
+    st().setHabitAmount(h.id, d, v > 0 ? (h.period === 'day' ? SKIP : 0) : v < 0 ? 0 : 1, auto.has(d));
   };
   return (
     <div className="hc-week">
@@ -329,7 +331,8 @@ function WeekStrip({ s, today, log, sel, onSel }: { s: HabitStat; today: number;
         const d = mon + i;
         const out = d > today || d < first; // not yet, or before the habit began: nothing to show
         const v = out ? 0 : dayValue(h, log, auto, d);
-        const fromCal = auto.has(d) && !(log[h.id]?.[d] > 0);
+        // (credited by the calendar and nothing logged by hand — a logged "not done" is yours, and looks it)
+        const fromCal = auto.has(d) && log[h.id]?.[d] === undefined;
         const label = h.kind === 'avoid' ? (v >= 1 ? 'clean — tap if you slipped' : 'slipped') : v === SKIP ? 'rest day' : fromCal ? 'from your calendar' : v >= 1 ? 'done' : v > 0 ? 'partly' : 'not done';
         return (
           <button
@@ -383,7 +386,7 @@ function HabitCard({ s, today, log, onEdit, onOpen }: { s: HabitStat; today: num
       </div>
 
       <WeekStrip s={s} today={today} log={log} sel={sel} onSel={setSel} />
-      {h.kind === 'count' && <AmountRow h={h} day={sel} today={today} log={log} />}
+      {h.kind === 'count' && <AmountRow h={h} day={sel} today={today} log={log} auto={auto} />}
 
       <button className="hc-year" onClick={onOpen} title="See its whole history">
         <div className="hc-months">{months.map((m, i) => <span key={i}>{m}</span>)}</div>
@@ -400,17 +403,18 @@ function HabitCard({ s, today, log, onEdit, onOpen }: { s: HabitStat; today: num
   );
 }
 
-function AmountRow({ h, day, today, log }: { h: Habit; day: number; today: number; log: HabitLog }) {
+function AmountRow({ h, day, today, log, auto }: { h: Habit; day: number; today: number; log: HabitLog; auto: Credit }) {
   const st = useStore.getState;
   const perDay = h.period === 'day' ? h.goal : Math.ceil(h.goal / 7);
   const step = Math.max(1, Math.round(perDay / 4));
   const raw = log[h.id]?.[day] ?? 0;
-  const amount = Math.max(0, raw);
+  const amount = amountOn(h, log, auto, day); // (what the day shows — the calendar's hours too: "+" adds to them)
+  const credited = auto.has(day);
   return (
     <div className="hc-amount">
       <span>{day === today ? 'Today' : format(dateOfDay(day), 'EEE MMM d')}</span>
-      <button className="hc-step" onClick={() => st().setHabitAmount(h.id, day, Math.max(0, amount - step))} aria-label={`${h.title}: ${step} less`}>−</button>
-      <input className="hc-num" type="number" min={0} value={amount || ''} placeholder="0" aria-label={`${h.title}, ${day === today ? 'today' : format(dateOfDay(day), 'EEEE MMMM d')}${h.unit ? ` (${h.unit})` : ''}`} onChange={(e) => st().setHabitAmount(h.id, day, Math.max(0, Number(e.target.value) || 0))} />
+      <button className="hc-step" onClick={() => st().setHabitAmount(h.id, day, Math.max(0, amount - step), credited)} aria-label={`${h.title}: ${step} less`}>−</button>
+      <input className="hc-num" type="number" min={0} value={amount || ''} placeholder="0" aria-label={`${h.title}, ${day === today ? 'today' : format(dateOfDay(day), 'EEEE MMMM d')}${h.unit ? ` (${h.unit})` : ''}`} onChange={(e) => st().setHabitAmount(h.id, day, Math.max(0, Number(e.target.value) || 0), credited)} />
       <button className="hc-step" onClick={() => st().setHabitAmount(h.id, day, amount + step)} aria-label={`${h.title}: ${step} more`}>+</button>
       <span className="hc-unit">{h.unit || ''}{h.period === 'day' ? ` / ${h.goal}` : ''}</span>
       {h.period === 'day' && (
@@ -471,7 +475,8 @@ function HabitDetail({ s, today, log, onBack, onEdit }: { s: HabitStat; today: n
   const years: number[] = [];
   for (let y = t.getFullYear(); y >= dateOfDay(first).getFullYear(); y--) years.push(y);
   const pct = (v: number) => `${Math.round(v * 100)}%`;
-  const DOW = ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'];
+  // (in the week's own order, as the rates are: Monday first, or Sunday first)
+  const DOW = Array.from({ length: 7 }, (_, i) => `${format(dateOfDay(weekStart(today) + i), 'EEEE')}s`);
   const hi = rates.indexOf(Math.max(...rates));
   const lo = rates.indexOf(Math.min(...rates));
   const yoy = lastYearSame ? (thisYear - lastYearSame) / lastYearSame : null;
@@ -561,7 +566,7 @@ const EMPTY: Record<number, string> = {};
 function DayPanel({ h, day, today, log, auto, note }: { h: Habit; day: number; today: number; log: HabitLog; auto: Credit; note: string }) {
   const st = useStore.getState;
   const raw = log[h.id]?.[day];
-  const set = (v: number) => st().setHabitAmount(h.id, day, v);
+  const set = (v: number) => st().setHabitAmount(h.id, day, v, auto.has(day)); // ("Not done" on a day the calendar ticked stays not done)
   const fromCal = raw === undefined && auto.has(day);
   const seg = (options: [string, number, boolean][]) => (
     <div className="seg">
@@ -586,7 +591,7 @@ function DayPanel({ h, day, today, log, auto, note }: { h: Habit; day: number; t
             onChange={(e) => set(Math.max(0, Number(e.target.value) || 0))}
           />
           <span>{h.unit}</span>
-          {h.period === 'day' && <button className={cls('hc-rest', (raw ?? 0) < 0 && 'on')} onClick={() => set((raw ?? 0) < 0 ? 0 : SKIP)}>Rest day</button>}
+          {h.period === 'day' && <button className={cls('hc-rest', (raw ?? 0) < 0 && 'on')} onClick={() => st().setHabitAmount(h.id, day, (raw ?? 0) < 0 ? 0 : SKIP)}>Rest day</button>}
         </span>
       )}
       {fromCal && <span className="ht-note">from your calendar</span>}
@@ -795,6 +800,7 @@ export function HabitEditor({ id, onClose }: { id: string | 'new'; onClose: () =
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
   // Existing habits update as you go; a new one is made on "Create".
+  const [goalText, setGoalText] = useState<string | null>(null); // (the goal as typed, until the box is left)
   const up = (patch: Partial<Habit>) => {
     const next = { ...draft, ...patch };
     if (patch.kind === 'check' && next.period === 'day') next.goal = 1;
@@ -812,7 +818,7 @@ export function HabitEditor({ id, onClose }: { id: string | 'new'; onClose: () =
   return (
     <Portal>
     <div className="ce-scrim" onMouseDown={onClose}>
-      <div className="ce he" onMouseDown={(e) => e.stopPropagation()} style={{ '--c': draft.color } as CSSProperties}>
+      <div className="ce he" role="dialog" aria-modal="true" aria-label="Habit" onMouseDown={(e) => e.stopPropagation()} style={{ '--c': draft.color } as CSSProperties}>
         <div className="ce-head">
           <span className="ce-dot" />
           <span className="ce-title">{existing ? 'Edit habit' : 'New habit'}</span>
@@ -851,7 +857,17 @@ export function HabitEditor({ id, onClose }: { id: string | 'new'; onClose: () =
             <span className="he-goal">
               {draft.kind === 'avoid' && <span>at most</span>}
               {(draft.kind === 'avoid' || !(draft.kind === 'check' && draft.period === 'day')) && (
-                <input className="sl-in he-num" type="number" min={draft.kind === 'avoid' ? 0 : 1} value={draft.goal} onChange={(e) => up({ goal: Math.max(draft.kind === 'avoid' ? 0 : 1, Number(e.target.value) || 0) })} />
+                <input
+                  className="sl-in he-num" type="number" min={draft.kind === 'avoid' ? 0 : 1}
+                  // (text while it is typed: the box can be emptied to replace "3" by "10" — it snapped back to 1)
+                  value={goalText ?? draft.goal}
+                  onChange={(e) => {
+                    setGoalText(e.target.value);
+                    const n = Number(e.target.value);
+                    if (e.target.value.trim() !== '' && Number.isFinite(n) && n >= (draft.kind === 'avoid' ? 0 : 1)) up({ goal: n });
+                  }}
+                  onBlur={() => setGoalText(null)}
+                />
               )}
               {draft.kind === 'count' ? (
                 <input className="sl-in he-unit" placeholder="pages, min, km…" value={draft.unit ?? ''} onChange={(e) => up({ unit: e.target.value })} />

@@ -180,10 +180,10 @@
   ]
  },
  {
-  "input": "1:1 with Norman at 2",
+  "input": "1:1 with Walter at 2",
   "cat": "simple-time",
   "kind": "event",
-  "title": "1:1 with Norman",
+  "title": "1:1 with Walter",
   "start": "2026-11-23 14:00",
   "end": "2026-11-23 15:00",
   "repeat": null,
@@ -2241,10 +2241,10 @@
   "cal": null
  },
  {
-  "input": "weekly 1:1 with Bart fridays at 11",
+  "input": "weekly 1:1 with Theo fridays at 11",
   "cat": "repeat-weekly",
   "kind": "event",
-  "title": "1:1 with Bart",
+  "title": "1:1 with Theo",
   "start": "2026-11-27 11:00",
   "end": "2026-11-27 12:00",
   "repeat": "FREQ=WEEKLY;BYDAY=FR",
@@ -3119,10 +3119,10 @@
   "cal": null
  },
  {
-  "input": "monthly 1:1 with Murray the 3rd at 2",
+  "input": "monthly 1:1 with Keller the 3rd at 2",
   "cat": "repeat-misc",
   "kind": "event",
-  "title": "1:1 with Murray",
+  "title": "1:1 with Keller",
   "start": "2026-12-03 14:00",
   "end": "2026-12-03 15:00",
   "repeat": "FREQ=MONTHLY",
@@ -3584,10 +3584,10 @@
   ]
  },
  {
-  "input": "draft to Ripperda by tues",
+  "input": "draft to Lindgren by tues",
   "cat": "deadline",
   "kind": "deadline",
-  "title": "Draft to Ripperda",
+  "title": "Draft to Lindgren",
   "start": "2026-11-24 17:00",
   "end": null,
   "repeat": null,
@@ -3716,10 +3716,10 @@
   ]
  },
  {
-  "input": "email Bart",
+  "input": "email Theo",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart",
+  "title": "Email Theo",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4087,10 +4087,10 @@
   "cal": null
  },
  {
-  "input": "ask Norman about line locking figs",
+  "input": "ask Walter about line fitting figs",
   "cat": "task",
   "kind": "task",
-  "title": "Ask Norman about line locking figs",
+  "title": "Ask Walter about line fitting figs",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4381,10 +4381,10 @@
   "cal": null
  },
  {
-  "input": "call Bart 10 my time, that's 4 in Amsterdam, thursday",
+  "input": "call Theo 10 my time, that's 4 in Amsterdam, thursday",
   "cat": "zones",
   "kind": "event",
-  "title": "Call Bart",
+  "title": "Call Theo",
   "start": "2026-11-26 10:00",
   "end": "2026-11-26 11:00",
   "repeat": null,
@@ -4588,7 +4588,7 @@
   "cal": null
  },
  {
-  "input": "meeting in the CITA lounge at 3",
+  "input": "meeting in the CTAP lounge at 3",
   "cat": "location",
   "kind": "event",
   "title": "Meeting",
@@ -4596,7 +4596,7 @@
   "end": "2026-11-23 16:00",
   "repeat": null,
   "zone": null,
-  "loc": "the CITA lounge",
+  "loc": "the CTAP lounge",
   "cal": null
  },
  {
@@ -5005,10 +5005,10 @@
   "cal": null
  },
  {
-  "input": "mtng w/ Bart 2moro 2",
+  "input": "mtng w/ Theo 2moro 2",
   "cat": "typos-dictation",
   "kind": "event",
-  "title": "Mtng w/ Bart",
+  "title": "Mtng w/ Theo",
   "start": "2026-11-24 14:00",
   "end": "2026-11-24 15:00",
   "repeat": null,
@@ -5733,10 +5733,10 @@
   ]
  },
  {
-  "input": "call Bart sometime friday",
+  "input": "call Theo sometime friday",
   "cat": "ambiguous",
   "kind": "task",
-  "title": "Call Bart",
+  "title": "Call Theo",
   "start": "2026-11-27",
   "end": null,
   "repeat": null,

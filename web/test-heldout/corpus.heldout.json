@@ -1038,10 +1038,10 @@
   "cal": "social"
  },
  {
-  "input": "half hour call with Bart at 4",
+  "input": "half hour call with Theo at 4",
   "cat": "ranges-durations",
   "kind": "event",
-  "title": "Call with Bart",
+  "title": "Call with Theo",
   "start": "2026-11-23 16:00",
   "end": "2026-11-23 16:30",
   "repeat": null,
@@ -2303,10 +2303,10 @@
   ]
  },
  {
-  "input": "email Bart about the draft",
+  "input": "email Theo about the draft",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart about the draft",
+  "title": "Email Theo about the draft",
   "start": null,
   "end": null,
   "repeat": null,

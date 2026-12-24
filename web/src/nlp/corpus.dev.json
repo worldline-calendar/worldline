@@ -36,10 +36,10 @@
   "cal": null
  },
  {
-  "input": "meeting with bart 4pm",
+  "input": "meeting with theo 4pm",
   "cat": "simple-time",
   "kind": "event",
-  "title": "Meeting with Bart",
+  "title": "Meeting with Theo",
   "start": "2026-11-23 16:00",
   "end": "2026-11-23 17:00",
   "repeat": null,
@@ -137,10 +137,10 @@
   "cal": null
  },
  {
-  "input": "call with norm 8am",
+  "input": "call with walt 8am",
   "cat": "simple-time",
   "kind": "event",
-  "title": "Call with Norm",
+  "title": "Call with Walt",
   "start": "2026-11-24 08:00",
   "end": "2026-11-24 09:00",
   "repeat": null,
@@ -809,10 +809,10 @@
   "cal": null
  },
  {
-  "input": "in 3 weeks bart visit",
+  "input": "in 3 weeks theo visit",
   "cat": "relative-date",
   "kind": "event",
-  "title": "Bart visit",
+  "title": "Theo visit",
   "start": "2026-12-14",
   "end": "2026-12-14",
   "repeat": null,
@@ -2299,10 +2299,10 @@
   "cal": null
  },
  {
-  "input": "weekly 1:1 with bart fridays 3pm",
+  "input": "weekly 1:1 with theo fridays 3pm",
   "cat": "repeat-weekly",
   "kind": "event",
-  "title": "1:1 with Bart",
+  "title": "1:1 with Theo",
   "start": "2026-11-27 15:00",
   "end": "2026-11-27 16:00",
   "repeat": "FREQ=WEEKLY;BYDAY=FR",
@@ -2645,10 +2645,10 @@
   "cal": null
  },
  {
-  "input": "weekly meeting w norm mondays 1pm",
+  "input": "weekly meeting w walt mondays 1pm",
   "cat": "repeat-weekly",
   "kind": "event",
-  "title": "Meeting with Norm",
+  "title": "Meeting with Walt",
   "start": "2026-11-23 13:00",
   "end": "2026-11-23 14:00",
   "repeat": "FREQ=WEEKLY;BYDAY=MO",
@@ -2657,7 +2657,7 @@
   "cal": null,
   "alts": [
    {
-    "title": "Meeting w norm"
+    "title": "Meeting w walt"
    }
   ]
  },
@@ -3911,10 +3911,10 @@
   "cal": null
  },
  {
-  "input": "email bart about the draft",
+  "input": "email theo about the draft",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart about the draft",
+  "title": "Email Theo about the draft",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4007,10 +4007,10 @@
   "cal": null
  },
  {
-  "input": "reply to norm's email",
+  "input": "reply to walt's email",
   "cat": "task",
   "kind": "task",
-  "title": "Reply to Norm's email",
+  "title": "Reply to Walt's email",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4067,10 +4067,10 @@
   "cal": null
  },
  {
-  "input": "read Ripperda 2022 paper",
+  "input": "read Lindgren 2022 paper",
   "cat": "task",
   "kind": "task",
-  "title": "Read Ripperda 2022 paper",
+  "title": "Read Lindgren 2022 paper",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4879,7 +4879,7 @@
   "cal": null
  },
  {
-  "input": "group meeting @ CITA lounge mon 2pm",
+  "input": "group meeting @ CTAP lounge mon 2pm",
   "cat": "location",
   "kind": "event",
   "title": "Group meeting",
@@ -4887,7 +4887,7 @@
   "end": "2026-11-23 15:00",
   "repeat": null,
   "zone": null,
-  "loc": "CITA lounge",
+  "loc": "CTAP lounge",
   "cal": null
  },
  {
@@ -5156,10 +5156,10 @@
   ]
  },
  {
-  "input": "meting with bart at three thirty pm",
+  "input": "meting with theo at three thirty pm",
   "cat": "typos-dictation",
   "kind": "event",
-  "title": "Meeting with Bart",
+  "title": "Meeting with Theo",
   "start": "2026-11-23 15:30",
   "end": "2026-11-23 16:30",
   "repeat": null,
@@ -5168,7 +5168,7 @@
   "cal": null,
   "alts": [
    {
-    "title": "Meting with Bart"
+    "title": "Meting with Theo"
    }
   ]
  },

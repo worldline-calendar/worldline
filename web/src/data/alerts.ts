@@ -5,15 +5,18 @@
 //   · the iPhone / web version: only while it's open (a web page can't wake itself up later): a timer per alert, shown
 //     in the app and, if allowed, as a notification.
 import { useStore } from './store';
-import { upcomingAlerts, type Alert } from '../lib/alerts';
+import { missedAlerts, upcomingAlerts, type Alert } from '../lib/alerts';
 import { isApp } from '../lib/platform';
 
-const AHEAD = 26 * 3_600_000;
+// How far ahead reminders are handed over. The Mac's native side keeps the list while the window is hidden and the
+// page asleep, so it gets a week (a lid closed over a weekend still has Monday's); the web version's timers only run
+// while it's open.
+const AHEAD = (isApp() ? 7 * 24 : 26) * 3_600_000;
 const LATE = 5 * 60_000; // a reminder up to 5 minutes late is still shown (the app was just opened, the Mac woke up)
 
-const due = (now = Date.now()) => {
+const due = (now = Date.now(), from = now - LATE) => {
   const s = useStore.getState();
-  return upcomingAlerts(s.events, s.calendars, s.settings, now - LATE, now + AHEAD);
+  return upcomingAlerts(s.events, s.calendars, s.settings, from, now + AHEAD);
 };
 
 // ---- the Mac app
@@ -21,6 +24,22 @@ async function sendToMac() {
   const { invoke } = await import('@tauri-apps/api/core');
   // (whole milliseconds: the native side reads an integer)
   await invoke('set_alerts', { alerts: due().map(({ key, at, title, body }) => ({ key, at: Math.round(at), title, body })) });
+}
+
+// The Mac was asleep when a reminder came due: the native side shows one only within 5 minutes of its time. On waking,
+// those missed for something that hasn't started yet are shown after all.
+let alive = Date.now(); // the page was running then (a heartbeat: see runAlerts)
+const told = new Set<string>(); // what the native side has shown ("title|body"), so nothing is said twice
+async function showMissed(since: number) {
+  const now = Date.now();
+  const missed = missedAlerts(due(now, since), since, now, LATE).filter((a) => !told.has(`${a.title}|${a.body}`));
+  if (!missed.length) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  for (const a of missed.slice(-5)) {
+    told.add(`${a.title}|${a.body}`);
+    useStore.getState().showToast(`🔔 ${a.title} · ${a.body}`, false);
+    await invoke('test_alert', { title: a.title, body: `Missed while asleep · ${a.body}` }).catch(() => undefined);
+  }
 }
 
 // ---- the web version
@@ -40,10 +59,12 @@ async function show(a: Alert) {
 function scheduleHere() {
   const now = Date.now();
   const list = due(now);
-  const keys = new Set(list.map((a) => a.key));
-  for (const [k, t] of timers) if (!keys.has(k)) (clearTimeout(t), timers.delete(k));
+  // Every timer is set again from the time left now. A timer kept from an earlier pass counts from when it was set:
+  // it runs late after the phone slept, and it keeps the old time when the event's time or travel time changed.
+  for (const t of timers.values()) clearTimeout(t);
+  timers.clear();
   for (const a of list) {
-    if (timers.has(a.key) || shown.has(a.key)) continue;
+    if (shown.has(a.key)) continue;
     timers.set(a.key, setTimeout(() => (timers.delete(a.key), void show(a)), Math.max(0, a.at - now)));
   }
 }
@@ -57,10 +78,23 @@ export function runAlerts() {
   let t: ReturnType<typeof setTimeout> | undefined;
   const soon = () => (clearTimeout(t), (t = setTimeout(push, 1500)));
   push();
-  if (isApp())
+  if (isApp()) {
     void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<[string, string]>('alert', (e) => useStore.getState().showToast(`🔔 ${e.payload[0]} · ${e.payload[1]}`, false)),
+      listen<[string, string]>('alert', (e) => {
+        if (told.size > 500) told.clear();
+        told.add(`${e.payload[0]}|${e.payload[1]}`);
+        useStore.getState().showToast(`🔔 ${e.payload[0]} · ${e.payload[1]}`, false);
+      }),
     );
+    // a heartbeat: a long gap between two beats is the Mac having slept
+    setInterval(() => {
+      const since = alive;
+      alive = Date.now();
+      if (alive - since < 3 * 60_000) return;
+      push();
+      setTimeout(() => void showMissed(since).catch((e) => console.error('Alerts:', e)), 2000); // (after what the native side just showed is heard)
+    }, 30_000);
+  }
   useStore.subscribe((s, p) => (s.events !== p.events || s.calendars !== p.calendars || s.settings !== p.settings) && soon());
   setInterval(push, 30 * 60_000);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && push()); // (timers sleep with a hidden page)

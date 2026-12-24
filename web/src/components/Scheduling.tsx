@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { format, formatDistanceToNowStrict } from 'date-fns';
 import { useStore } from '../data/store';
 import { expand } from '../lib/recurrence';
-import { bestTimes, heat, isFinished, linkDays, linkSpan, meetingAt, publicView, type BookingLink } from '../lib/booking';
+import { CELL_MIN, bestTimes, heat, isFinished, linkDays, linkSpan, meetingAt, pollNames, publicView, type BookingLink } from '../lib/booking';
 import { fromEpochDay } from '../lib/zone';
 import { cls, fmtTimeRange } from '../lib/format';
 import { Avatar, Avatars, PollGrid } from '../pages/GuestPage';
@@ -255,6 +255,12 @@ function LinkEditor({ id, onClose }: { id: string; onClose: () => void }) {
             <input type="time" step={1800} value={hhmm(link.windowEnd)} onChange={(e) => e.target.value && up({ windowEnd: toMin(e.target.value) })} />
           </div>
         </div>
+        {/* (17:00 to 09:00, or too short for one meeting: the link was "Live" and guests saw "No open times" — say so here) */}
+        {link.windowEnd - link.windowStart < (book ? link.durationMin : CELL_MIN) && (
+          <div className="sl-warn" role="alert">
+            {link.windowEnd <= link.windowStart ? 'These hours end before they start' : `These hours are shorter than one ${link.durationMin < 60 ? `${link.durationMin} min` : `${link.durationMin / 60} h`} meeting`} — guests are offered no times.
+          </div>
+        )}
         {book && (
           <>
             <label className="prow">
@@ -288,6 +294,10 @@ function LinkEditor({ id, onClose }: { id: string; onClose: () => void }) {
             <i />{c.name}
           </label>
         ))}
+        <label className="sl-cal sl-allday" title="A conference, a trip, a day off: off, only events with a time count as busy">
+          <input type="checkbox" checked={!!link.allDayBusy} onChange={(e) => up({ allDayBusy: e.target.checked })} />
+          <i />All-day events block the whole day
+        </label>
         <div className="sl-label">Booked meetings go in</div>
         <select className="pselect" value={link.calendarId} onChange={(e) => up({ calendarId: e.target.value })}>
           {calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -349,7 +359,7 @@ function PollResults({ id, onClose, onEdit }: { id: string; onClose: () => void;
   const pinned = picked ?? best; // what Schedule books: your click, else the best time
   const shown = hovered ?? pinned; // what the panel shows: under the pointer, else the pinned time
   const m = shown !== null ? meetingAt(view, h, shown, link.durationMin) : null;
-  const names = link.responses.map((r) => r.name);
+  const names = pollNames(link.responses);
   const len = link.durationMin * 60_000;
   const schedule = (start: number) => { useStore.getState().scheduleFromPoll(id, start); onClose(); };
   const open = !link.closed;

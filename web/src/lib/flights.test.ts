@@ -67,6 +67,9 @@ describe('through the Calendar app', () => {
     expect(readFlightLine(`Seat 32A\n\n${flightLine(f)}`)).toEqual({ notes: 'Seat 32A', flight: f });
     expect(readFlightLine(flightLine({ ...f, no: undefined } as never)).flight).toMatchObject({ from: 'YYZ', to: 'LHR' });
     expect(readFlightLine('just notes')).toEqual({ notes: 'just notes' });
+    // any number the event card accepts (ten characters) comes back
+    for (const no of ['ACA856', 'AC 856A', 'WS 12345', 'X', '9W 1', 'FLIGHT 123'])
+      expect(readFlightLine(`Seat 32A\n\n${flightLine({ ...f, no })}`)).toEqual({ notes: 'Seat 32A', flight: { ...f, no } });
   });
 });
 

@@ -66,7 +66,13 @@ async fn db_get(db: DbState<'_>, key: String) -> Result<Option<String>, String> 
 }
 #[tauri::command]
 async fn db_set(db: DbState<'_>, key: String, value: String, snapshot: Option<String>, full: Option<String>) -> Result<(), String> {
-  on_db(&db, move |d| d.set(&key, &value, now_ms(), snapshot.as_deref(), full.as_deref())).await
+  // (the page says whether this save may be the day's snapshot; which day it is, this Mac's clock says — db::utc_day)
+  on_db(&db, move |d| {
+    let now = now_ms();
+    let day = snapshot.map(|_| db::utc_day(now));
+    d.set(&key, &value, now, day.as_deref(), full.as_deref())
+  })
+  .await
 }
 #[tauri::command]
 async fn db_del(db: DbState<'_>, key: String) -> Result<(), String> {
@@ -89,19 +95,25 @@ async fn db_snapshot(db: DbState<'_>, day: String) -> Result<Option<String>, Str
 /// (selected in its folder), never opened, so a path can't launch a program. Only in your home folder or on a
 /// connected drive.
 #[tauri::command]
-fn show_in_finder(path: String) -> Result<(), String> {
-  let p = std::fs::canonicalize(&path).map_err(|_| "not found".to_string())?;
-  let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-  if !(p.starts_with(&home) || p.starts_with("/Volumes")) {
-    return Err("only folders in your home folder or on a connected drive".into());
-  }
-  let plain_folder = p.is_dir() && p.extension().is_none();
-  let mut cmd = std::process::Command::new("/usr/bin/open");
-  if !plain_folder {
-    cmd.arg("-R");
-  }
-  cmd.arg(&p).spawn().map_err(|e| e.to_string())?;
-  Ok(())
+async fn show_in_finder(path: String) -> Result<(), String> {
+  // (on a worker thread: looking at a path on a network drive that has stopped answering can take a minute, and on
+  // the main thread that froze the whole window)
+  tauri::async_runtime::spawn_blocking(move || {
+    let p = std::fs::canonicalize(&path).map_err(|_| "not found".to_string())?;
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    if !(p.starts_with(&home) || p.starts_with("/Volumes")) {
+      return Err("only folders in your home folder or on a connected drive".into());
+    }
+    let plain_folder = p.is_dir() && p.extension().is_none();
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    if !plain_folder {
+      cmd.arg("-R");
+    }
+    cmd.arg(&p).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+  })
+  .await
+  .map_err(|e| e.to_string())?
 }
 
 // ---- Calendars on this Mac (src/eventkit.rs). Each runs on a worker thread: asking for access waits for the person.
@@ -266,6 +278,9 @@ async fn fetch_feed(url: String) -> Result<String, String> {
   }
   let client = reqwest::Client::builder()
     .timeout(std::time::Duration::from_secs(30))
+    // straight to the server, never through the system's proxy: a proxy looks the name up itself, and the "public
+    // addresses only" rule (PublicOnly, below) would stop applying
+    .no_proxy()
     .dns_resolver(std::sync::Arc::new(PublicOnly))
     // a redirect may not lead somewhere private either (a name is checked again when it's fetched next time)
     .redirect(reqwest::redirect::Policy::custom(|a| {

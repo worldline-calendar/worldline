@@ -43,6 +43,15 @@ const okFlight = (f: unknown) =>
 const TEXT = ['location', 'notes', 'timeZone', 'seriesId', 'linkedTo', 'bookedVia'] as const;
 const NUMS = ['createdAt', 'originalStart', 'leadDays', 'travelMin'] as const;
 
+/** A tie to an event in the Calendar app: its identifier and which occurrence. */
+const okExt = (x: unknown) => isObj(x) && str(x.id) && num(x.occ) && (x.recurring === undefined || typeof x.recurring === 'boolean');
+/** A repeat rule that cleanRecurrence would return as it is (so the event needn't be copied to repair it). */
+const okRecurrence = (r: unknown) => {
+  const c = cleanRecurrence(r) as Record<string, unknown> | undefined;
+  if (!c || !isObj(r)) return false;
+  const keys = Object.keys(r).filter((k) => r[k] !== undefined);
+  return keys.length === Object.keys(c).filter((k) => c[k] !== undefined).length && keys.every((k) => JSON.stringify(c[k]) === JSON.stringify(r[k]));
+};
 /** An event the views can show, or null. */
 const YEARS = 7.3e12; // ~ years 1739–2201: anything outside is a damaged record (and would take forever to repeat)
 const SERIES_SPAN = 366 * 86_400_000; // one occurrence of a series lasts at most a year
@@ -52,7 +61,8 @@ export function cleanEvent(e: unknown): CalEvent | null {
   const fine =
     (e.timeZone === undefined || zoneOk(e.timeZone)) &&
     (e.recurrence === undefined || (e.end as number) - (e.start as number) <= SERIES_SPAN) &&
-    e.recurrence === undefined && e.exdates === undefined && str(e.title) && e.end >= e.start &&
+    (e.recurrence === undefined || okRecurrence(e.recurrence)) && (e.exdates === undefined || (Array.isArray(e.exdates) && e.exdates.every(num))) && str(e.title) && e.end >= e.start &&
+    (e.ext === undefined || okExt(e.ext)) &&
     (e.url === undefined || webUrl(e.url) === e.url) &&
     TEXT.every((k) => e[k] === undefined || str(e[k])) && NUMS.every((k) => e[k] === undefined || num(e[k])) &&
     (e.kind === undefined || e.kind === 'deadline' || e.kind === 'task') &&
@@ -70,6 +80,7 @@ export function cleanEvent(e: unknown): CalEvent | null {
   if (out.kind !== undefined && out.kind !== 'deadline' && out.kind !== 'task') out.kind = undefined;
   if (out.flight !== undefined && !okFlight(out.flight)) out.flight = undefined;
   if (out.travel !== undefined && !(TRAVEL_MODES as readonly unknown[]).includes(out.travel)) out.travel = undefined;
+  if (out.ext !== undefined && !okExt(out.ext)) out.ext = undefined; // (a tie to a Mac event that can't name one: lib/macCalendars.ts)
   if (out.recurrence !== undefined) out.recurrence = cleanRecurrence(out.recurrence);
   if (out.exdates !== undefined) out.exdates = nums(out.exdates);
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
@@ -101,6 +112,7 @@ export function cleanLink(l: unknown): BookingLink | null {
     windowEnd: n('windowEnd', 17 * 60, (x) => x >= 0 && x <= 2 * 1440),
     timeZone: str(l.timeZone) && l.timeZone ? l.timeZone : 'UTC',
     blockingCalendars: Array.isArray(l.blockingCalendars) ? l.blockingCalendars.filter(str) : [],
+    ...(l.allDayBusy !== undefined ? { allDayBusy: l.allDayBusy === true } : {}),
     calendarId: str(l.calendarId) ? l.calendarId : '',
     bufferMin: n('bufferMin', 0),
     noticeMin: n('noticeMin', 0),

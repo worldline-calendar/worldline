@@ -282,7 +282,7 @@ function moreReadings(text: string, base: Parsed, kind: Kind, calendars: Calenda
       add('len-block', `${format(s0, 'EEE MMM d')} · ${fmtTime(s0)}–${fmtTime(at(base.start, block[1] * 60))}`, { ...base, start: s0, end: at(base.start, block[1] * 60) });
     }
   }
-  // a to-do with no day ("email Bart"): or something to do today; a timed chore ("call insurance at 2"): or a to-do
+  // a to-do with no day ("email Theo"): or something to do today; a timed chore ("call insurance at 2"): or a to-do
   if (kind === 'task' && !base.hasDay && !base.hasTime) {
     const d1 = startOfDay(now).getTime();
     add('as-event-today', `An event · today · all day`, { ...base, allDay: true, start: d1, end: d1 + 86_400_000 }, 'event');

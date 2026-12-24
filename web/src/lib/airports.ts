@@ -2,13 +2,13 @@
 // Built in (no lookups over the network): the world's busy airports, grouped by zone. Each entry is "CODE City".
 const BY_ZONE: Record<string, string> = {
   // ---- Canada
-  'America/Toronto': 'YYZ Toronto,YTZ Toronto,YOW Ottawa,YUL Montreal,YQB Quebec City,YHM Hamilton,YKF Waterloo,YXU London (Ontario),YQT Thunder Bay,YSB Sudbury',
+  'America/Toronto': 'YYZ Toronto,YTZ Toronto,YOW Ottawa,YUL Montreal,YQB Quebec City,YHM Hamilton,YKF Waterloo,YXU London (Ontario),YGK Kingston (Ontario),YQT Thunder Bay,YSB Sudbury',
   'America/Halifax': 'YHZ Halifax,YFC Fredericton,YQM Moncton,YSJ Saint John,YYG Charlottetown',
   'America/St_Johns': "YYT St. John's",
   'America/Winnipeg': 'YWG Winnipeg',
   'America/Regina': 'YQR Regina,YXE Saskatoon',
-  'America/Edmonton': 'YYC Calgary,YEG Edmonton,YXX Abbotsford',
-  'America/Vancouver': 'YVR Vancouver,YYJ Victoria,YLW Kelowna,YXS Prince George',
+  'America/Edmonton': 'YYC Calgary,YEG Edmonton',
+  'America/Vancouver': 'YVR Vancouver,YYJ Victoria,YLW Kelowna,YXS Prince George,YXX Abbotsford',
   'America/Whitehorse': 'YXY Whitehorse',
   'America/Yellowknife': 'YZF Yellowknife',
   // ---- United States
@@ -22,9 +22,9 @@ const BY_ZONE: Record<string, string> = {
   'America/Anchorage': 'ANC Anchorage,FAI Fairbanks',
   'Pacific/Honolulu': 'HNL Honolulu,OGG Maui,KOA Kona,LIH Kauai',
   // ---- Mexico, Caribbean, Central & South America
-  'America/Mexico_City': 'MEX Mexico City,GDL Guadalajara,MTY Monterrey,OAX Oaxaca,BJX León',
+  'America/Mexico_City': 'MEX Mexico City,GDL Guadalajara,MTY Monterrey,OAX Oaxaca,BJX León,PVR Puerto Vallarta',
   'America/Cancun': 'CUN Cancún',
-  'America/Mazatlan': 'PVR Puerto Vallarta,SJD Los Cabos,MZT Mazatlán',
+  'America/Mazatlan': 'SJD Los Cabos,MZT Mazatlán',
   'America/Tijuana': 'TIJ Tijuana',
   'America/Havana': 'HAV Havana,VRA Varadero',
   'America/Jamaica': 'MBJ Montego Bay,KIN Kingston',
@@ -53,7 +53,7 @@ const BY_ZONE: Record<string, string> = {
   'Atlantic/Madeira': 'FNC Madeira',
   'Atlantic/Azores': 'PDL Ponta Delgada',
   'Atlantic/Canary': 'LPA Gran Canaria,TFS Tenerife,TFN Tenerife,ACE Lanzarote,FUE Fuerteventura',
-  'Europe/Madrid': 'MAD Madrid,BCN Barcelona,AGP Málaga,PMI Palma de Mallorca,VLC Valencia,SVQ Seville,ALC Alicante,BIO Bilbao,IBZ Ibiza',
+  'Europe/Madrid': 'MAD Madrid,BCN Barcelona,AGP Málaga,PMI Palma de Mallorca,VLC Valencia,SVQ Seville,ALC Alicante,BIO Bilbao,IBZ Ibiza,ODB Córdoba (Spain)',
   'Europe/Paris': 'CDG Paris,ORY Paris,BVA Paris,NCE Nice,LYS Lyon,MRS Marseille,TLS Toulouse,BOD Bordeaux,NTE Nantes',
   'Europe/Brussels': 'BRU Brussels,CRL Brussels',
   'Europe/Amsterdam': 'AMS Amsterdam,EIN Eindhoven,RTM Rotterdam',
@@ -169,14 +169,40 @@ export const airport = (code: string | undefined): Airport | undefined => (code 
 // ---- by city name ("Toronto, Canada", "Ciudad de Mexico"), for itineraries that print no codes: the city's first
 // (main) airport. Matched without accents or case.
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-const ALIASES: Record<string, string> = { 'ciudad de mexico': 'MEX', 'mexico df': 'MEX', 'new york city': 'JFK', 'sao paulo': 'GRU', 'praha': 'PRG', 'wien': 'VIE', 'munchen': 'MUC', 'roma': 'FCO', 'firenze': 'FLR', 'venezia': 'VCE', 'lisboa': 'LIS', 'bruxelles': 'BRU', 'kobenhavn': 'CPH', 'beijing capital': 'PEK' };
+// (and where several cities share a name, the one a traveller means: London is Heathrow, not London, Ontario)
+const ALIASES: Record<string, string> = { 'kingston': 'KIN', 'cordoba': 'COR', 'london': 'LHR', 'portland': 'PDX', 'birmingham': 'BHX', 'ciudad de mexico': 'MEX', 'mexico df': 'MEX', 'new york city': 'JFK', 'sao paulo': 'GRU', 'praha': 'PRG', 'wien': 'VIE', 'munchen': 'MUC', 'roma': 'FCO', 'firenze': 'FLR', 'venezia': 'VCE', 'lisboa': 'LIS', 'bruxelles': 'BRU', 'kobenhavn': 'CPH', 'beijing capital': 'PEK' };
 const BY_CITY = new Map<string, Airport>();
 for (const [k, code] of Object.entries(ALIASES)) { const a = AIRPORTS.get(code); if (a) BY_CITY.set(k, a); }
-for (const a of AIRPORTS.values()) { const c = fold(a.city.replace(/\s*\(.*\)$/, '')); if (!BY_CITY.has(c)) BY_CITY.set(c, a); }
+// ("Ontario" is the province far more often than the airport in California: found by its code only)
+const NOT_A_CITY = new Set(['ontario']);
+for (const a of AIRPORTS.values()) { const c = fold(a.city.replace(/\s*\(.*\)$/, '')); if (!BY_CITY.has(c) && !NOT_A_CITY.has(c)) BY_CITY.set(c, a); }
 const CITY_RE = new RegExp(`(?<![\\p{L}])(?:${[...BY_CITY.keys()].sort((a, b) => b.length - a.length).map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}])`, 'giu');
 /** Every city with an airport named in `s`, where it is.  */
 export function citiesIn(s: string): { at: number; end: number; airport: Airport }[] {
-  // (folded a character at a time, so every position in it is the same as in `s`)
-  const f = s.replace(/[^]/g, (ch) => (fold(ch) + ' ').slice(0, ch.length));
-  return [...f.matchAll(CITY_RE)].map((m) => ({ at: m.index!, end: m.index! + m[0].length, airport: BY_CITY.get(m[0])! }));
+  // Folded a character at a time, with where each one came from: an accent typed as its own character ("Montréal",
+  // as some keyboards and PDFs write it) is dropped from the folded text and not from the positions.
+  let f = '';
+  const pos: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    if (/[\u0300-\u036f]/.test(s[i])) continue;
+    f += (fold(s[i]) + ' ')[0];
+    pos.push(i);
+  }
+  const endOf = (k: number) => { let e = pos[k - 1] + 1; while (e < s.length && /[\u0300-\u036f]/.test(s[e])) e++; return e; };
+  // (a city is written with a capital: "nice", "split", "cork" in a sentence aren't Nice, Split and Cork)
+  return [...f.matchAll(CITY_RE)].filter((m) => /\p{Lu}/u.test(s[pos[m.index!]] ?? '')).map((m) => ({ at: pos[m.index!], end: endOf(m.index! + m[0].length), airport: BY_CITY.get(m[0])! }));
+}
+// Cities that share a name, each with its zone: for a train or a bus, where "London" next to "Toronto" is the one in
+// Ontario and "Kingston" is not Jamaica's (a flight by city name still means the one a traveller flies to: BY_CITY).
+const ZONES_BY_CITY = new Map<string, string[]>();
+for (const a of AIRPORTS.values()) {
+  const c = fold(a.city.replace(/\s*\(.*\)$/, ''));
+  if (!ZONES_BY_CITY.get(c)?.includes(a.zone)) ZONES_BY_CITY.set(c, [...(ZONES_BY_CITY.get(c) ?? []), a.zone]);
+}
+/** The zones the first city named in `s` may be in — the usual meaning first. Empty when no city is known. */
+export function zonesOfCity(s: string): string[] {
+  const c = citiesIn(s)[0];
+  if (!c) return [];
+  const key = fold(s.slice(c.at, c.end));
+  return [...new Set([c.airport.zone, ...(ZONES_BY_CITY.get(key) ?? [])])];
 }

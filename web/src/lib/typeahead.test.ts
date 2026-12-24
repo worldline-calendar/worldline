@@ -65,3 +65,27 @@ describe('suggestion icons follow what the sentence does', () => {
     expect(act('NSERC proposal due nov 18')).toBe('deadline');
   });
 });
+
+describe('the calendar tag on a completion is checked through the parser (third inspection)', () => {
+  const cals = [
+    { id: 'wa', name: 'Work admin', color: '#111', visible: true, account: 'Local' },
+    { id: 'wr', name: 'Work research', color: '#222', visible: true, account: 'Local' },
+    { id: 'rd', name: 'R&D', color: '#333', visible: true, account: 'Local' },
+    { id: 'social', name: 'Social', color: '#444', visible: true, account: 'Local' },
+  ];
+  const evs = [one('a', 'Budget review', t(9, 1, 10), 'wr'), one('b', 'Prototype demo', t(9, 2, 10), 'rd'), one('c', 'Lunch with Sam', t(9, 3, 12), 'social')];
+  const go = (s: string) => typeahead(s, evs, [], cals, [], NOW).map((x) => x.phrase);
+  it('two calendars sharing a first word: no tag that would land in the other one', () => {
+    const [p] = go('budg');
+    expect(p).toMatch(/^Budget review/);
+    expect(p).not.toContain('#');
+  });
+  it('a calendar whose name is not one word ("R&D"): no tag that would leave "&d" in the title', () => {
+    const [p] = go('proto');
+    expect(p).toMatch(/^Prototype demo/);
+    expect(p).not.toContain('#');
+  });
+  it('a tag that does land in its calendar is kept', () => {
+    expect(go('lunch w')[0]).toBe('Lunch with Sam #social');
+  });
+});

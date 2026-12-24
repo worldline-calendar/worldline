@@ -140,6 +140,10 @@ export function QuickAdd() {
   const calById = useMemo(() => new Map(calendars.map((c) => [c.id, c])), [calendars]);
 
   const n = cmd?.matches.length ?? 0;
+  // "cancel dentsit" (a typo), "delete lunch with sam" (already past): a verb that only ever takes something away,
+  // and nothing to take. Enter does nothing and the box says so — it used to add an event called "Cancel dentsit";
+  // ⇧↵ still adds it. (Verbs that are ordinary words too — "drop off package", "move", "push" — make a new item.)
+  const noTarget = !!cmd && n === 0 && cmd.kind === 'delete' && /^\s*(?:please\s+)?(?:cancel|delete|remove|skip|scrap|nix|get rid of)\b/i.test(text);
   const targets: CalEvent[] = !cmd || !n ? [] : cmd.all ? cmd.matches : [cmd.matches[matchIdx % n]];
   const habitMode = !!habitPlan && !habitOff && !(cmd && n > 0); // a command that finds something still wins
   // Other ways to read it (lib/readings.ts), a tap each: "all day" or an evening slot, 7 PM or 7 AM, next or this Friday
@@ -193,8 +197,9 @@ export function QuickAdd() {
     let { start, end, allDay } = parsed;
     const deadline = kind === 'deadline' ? parsed.deadline ?? { leadDays: defaultLeadDays() } : undefined;
     if (deadline && !parsed.deadline) {
-      // switched to "deadline" by hand: due at 5 PM on that day unless a time was given
-      if (!parsed.hasTime && !parsed.timeFromWords) start = startOfDay(start).getTime() + 17 * 3_600_000;
+      // switched to "deadline" by hand: due at the usual due time (Settings) on that day unless a time was given —
+      // the same moment the preview shows (dlStart)
+      if (!parsed.hasTime && !parsed.timeFromWords) start = startOfDay(start).getTime() + prefs.dueMinutes * 60_000;
       end = start;
       allDay = false;
     }
@@ -299,13 +304,15 @@ export function QuickAdd() {
     st().showToast(`Added “${title}” · ${format(start, 'EEE MMM d')} · ${flightTimes(flightPlan, flight)}`, true, id);
   };
   const addItinerary = () => {
-    const ids = itinerary.map(({ title, start, end, flight }) => st().createEvent({ calendarId: cal.id, title, start, end, allDay: false, flight }));
+    // (one undo step: the toast's Undo takes the whole trip away, not its last leg)
+    let ids: string[] = [];
+    st().addMany(() => (ids = itinerary.map(({ title, start, end, flight }) => st().createEvent({ calendarId: cal.id, title, start, end, allDay: false, flight }))));
     close();
     reveal(itinerary[0].start, ids[0]);
     st().showToast(`Added ${itinerary.length} flights · ${itinerary.map((f) => f.flight.from).concat(itinerary.at(-1)!.flight.to).join(' → ')}`, true);
   };
   const submit = (forceCreate = false) =>
-    itinerary.length > 1 && !forceCreate ? addItinerary() : flightPlan && !forceCreate ? addFlight() : habitMode && !forceCreate ? logHabit() : cmd && !forceCreate ? apply() : create();
+    itinerary.length > 1 && !forceCreate ? addItinerary() : flightPlan && !forceCreate ? addFlight() : habitMode && !forceCreate ? logHabit() : cmd && n > 0 && !forceCreate ? apply() : noTarget && !forceCreate ? undefined : create();
 
   const suggestionList = list.length ? (
     <div className="qa-suggest">
@@ -393,14 +400,14 @@ export function QuickAdd() {
               if (e.key === 'Tab') {
                 e.preventDefault();
                 if (!typing && list.length) fill(list[active].phrase);
-                else if (habitPlan && (habitMode || !cmd)) {
+                else if (habitPlan && (habitMode || !(cmd && n > 0))) {
                   // Log habit → Event → Task → Deadline → Log habit
                   const order = ['habit', ...KINDS.map((k) => k.id)] as const;
                   const next = order[(order.indexOf(habitMode ? 'habit' : kind) + 1) % order.length];
                   setHabitOff(next !== 'habit');
                   setKindOverride(next === 'habit' ? null : next);
                 } else if (cmd && n > 1 && !cmd.all) setMatchIdx((i) => i + 1);
-                else if (parsed && !cmd) cycleKind();
+                else if (parsed && !(cmd && n > 0)) cycleKind();
               }
             }}
           />
@@ -460,13 +467,13 @@ export function QuickAdd() {
               </span>
             </span>
           </div>
-        ) : cmd ? (
+        ) : cmd && n > 0 ? (
           <div className={cls('qa-cmd', cmd.kind)} role="button" tabIndex={-1} onClick={() => apply()}>
             <div className="qa-cmd-head">
               <span className="qa-verb">{cmd.series && cmd.kind === 'delete' ? 'Stop series' : cmd.series ? `${VERB[cmd.kind]} series` : VERB[cmd.kind]}</span>
               {cmd.kind !== 'move' && cmd.summary && !cmd.series && <span className="qa-cmd-sum">{cmd.summary}</span>}
               {cmd.series && cmd.kind === 'delete' && <span className="qa-cmd-sum">from today · past ones stay</span>}
-              {cmd.series && cmd.kind === 'shift' && <span className="qa-cmd-sum">{cmd.summary}</span>}
+              {cmd.series && (cmd.kind === 'shift' || cmd.kind === 'resize') && <span className="qa-cmd-sum">{cmd.summary}</span>}
               {!cmd.all && n > 1 && (
                 <span className="qa-cmd-count">
                   {(matchIdx % n) + 1} of {n} matches · <kbd>tab</kbd> next
@@ -474,7 +481,7 @@ export function QuickAdd() {
               )}
             </div>
             {targets.length ? (
-              targets.slice(0, 5).map((ev) => {
+              targets.slice(0, cmd.all ? 12 : 5).map((ev) => {
                 const change = cmd.plan(ev);
                 const task = taskIds.has(ev.id) ? tasks.find((t) => t.id === ev.id) : undefined;
                 const taskDue = task ? dueOf(task) : undefined;
@@ -507,12 +514,13 @@ export function QuickAdd() {
                   </div>
                 );
               })
-            ) : (
-              <div className="qa-cmd-none">
-                No upcoming event matches “{cmd.query}”. <kbd>⇧↵</kbd> adds it as a new event instead.
-              </div>
-            )}
-            {targets.length > 5 && <div className="qa-cmd-count">and {targets.length - 5} more</div>}
+            ) : null}
+            {/* (everything a command for "all" will change is listed, up to 12) */}
+            {targets.length > (cmd.all ? 12 : 5) && <div className="qa-cmd-count">and {targets.length - (cmd.all ? 12 : 5)} more</div>}
+          </div>
+        ) : noTarget ? (
+          <div className="qa-cmd-none">
+            No upcoming event matches “{cmd!.query}”. <kbd>⇧↵</kbd> adds it as a new event instead.
           </div>
         ) : parsed ? (
           <div className={cls('qa-preview', `k-${kind}`)} role="button" tabIndex={-1} onClick={() => create()}>
@@ -541,7 +549,7 @@ export function QuickAdd() {
                 <>
                   <span className="qa-title"><span className="qa-flag">⚑ </span>{parsed.title || 'New deadline'}</span>
                   <span className="qa-deadline">
-                    Due {format(dlStart, 'EEE, MMM d')} at {fmtTime(dlStart)} · {countdown({ ...parsed, start: dlStart, end: dlStart, id: '', calendarId: '' })} · work starts{' '}
+                    Due {format(dlStart, isSameYear(dlStart, new Date()) ? 'EEE, MMM d' : 'EEE, MMM d, yyyy')} at {fmtTime(dlStart)} · {countdown({ ...parsed, start: dlStart, end: dlStart, id: '', calendarId: '' })} · work starts{' '}
                     {lead % 7 === 0 ? `${lead / 7} week${lead === 7 ? '' : 's'}` : `${lead} days`} before
                   </span>
                 </>
@@ -575,7 +583,7 @@ export function QuickAdd() {
             )}
           </div>
         ) : null}
-        {parsed && alts.length > 0 && !flightPlan && itinerary.length < 2 && !(cmd && n > 0) && !habitMode && (
+        {parsed && alts.length > 0 && !flightPlan && itinerary.length < 2 && !(cmd && n > 0) && !noTarget && !habitMode && (
           <div className="qa-alts" role="group" aria-label="Or did you mean">
             <span className="qa-alts-or">Or</span>
             {alts.map((a) => (
@@ -602,16 +610,23 @@ export function QuickAdd() {
               <span><kbd>↵</kbd> use suggestion</span>
               <span>or just type</span>
             </>
-          ) : cmd ? (
+          ) : cmd && n > 0 ? (
             <>
               <span><kbd>↵</kbd> apply</span>
               <span><kbd>⇧↵</kbd> add as new event instead</span>
               <span><kbd>⌘Z</kbd> undo</span>
               {list.length > 0 && <span><kbd>↓</kbd> suggestions</span>}
             </>
+          ) : noTarget ? (
+            <>
+              <span><kbd>⇧↵</kbd> add as a new event</span>
+              <span>or fix the name</span>
+            </>
           ) : (
             <>
               <span><kbd>↵</kbd> add</span>
+              {/* ("drop off package tomorrow": it starts like a command, but nothing upcoming is called that — a new item) */}
+              {cmd && n === 0 && <span className="qa-cmd-none">no upcoming event by that name — added as new</span>}
               <span><kbd>tab</kbd> event / task / deadline</span>
               {list.length > 0 ? <span><kbd>↓</kbd> suggestions</span> : <span>“every friday” repeats</span>}
             </>

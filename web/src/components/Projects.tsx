@@ -488,7 +488,8 @@ function Notebook({ parentId, log, now, placeholder }: { parentId: string; log: 
   return (
     <>
       <div className="pj-h">Notes</div>
-      <TodayNote key={parentId} parentId={parentId} entry={today} placeholder={placeholder} />
+      {/* (a new box each day: left open overnight, it kept yesterday's text and added to yesterday's note) */}
+      <TodayNote key={`${parentId}|${new Date(now).toDateString()}`} parentId={parentId} entry={today} placeholder={placeholder} />
       {entries.filter((e) => e !== today).map((e) => (
         <div key={e.id} className="pj-note">
           <div className="pj-when">{noteDate(e.at, now)}</div>
@@ -499,11 +500,27 @@ function Notebook({ parentId, log, now, placeholder }: { parentId: string; log: 
     </>
   );
 }
+// (the page whose Today box was being typed in when it was replaced at midnight: the new day's box takes the cursor)
+let typingIn: string | null = null;
 function TodayNote({ parentId, entry, placeholder }: { parentId: string; entry?: LogEntry; placeholder: string }) {
   const made = useRef<string | null>(entry?.id ?? null);
   if (entry) made.current = entry.id;
+  const box = useRef<HTMLDivElement>(null);
+  // Leaving with the cursor inside means a new day began mid-sentence (the box is a new one each day): noted while
+  // the old box is still in the page, and the box that replaces it for this page takes the cursor up. What was typed
+  // is in yesterday's note just below; without this the next keys went nowhere until a click.
+  useLayoutEffect(() => {
+    const el = box.current;
+    return () => { typingIn = el?.contains(document.activeElement) ? parentId : typingIn; };
+  }, [parentId]);
+  useEffect(() => {
+    if (typingIn !== parentId) return;
+    typingIn = null;
+    const id = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [parentId]);
   return (
-    <div className="pj-compose">
+    <div className="pj-compose" ref={box}>
       <div className="pj-compose-k">Today</div>
       <DocEditor
         doc={entry?.doc} placeholder={placeholder} className="pj-doc-note"

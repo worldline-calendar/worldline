@@ -20,7 +20,7 @@ import { beforeRestore, listSnapshots, replaceSaved, snapshotValue } from '../da
 import { isNewer, makeBackup, readBackup } from '../lib/backup';
 import { toIcs } from '../lib/icsExport';
 import { relayHealth } from '../data/schedSync';
-import { canUpdate, checkForUpdate, restartToUpdate } from '../lib/updates';
+import { canUpdate, checkForUpdate, restartToUpdateOr } from '../lib/updates';
 import { notificationAccess, testAlert } from '../data/alerts';
 import { askMacAccess, macAccess, macCalendarList, macHost, showMacCalendar, type MacAccess, type MacCalendar } from '../data/macCalendars';
 import { ALL_DAY_CHOICES, TIMED_CHOICES } from '../lib/alerts';
@@ -613,18 +613,24 @@ function DataPane() {
   useEffect(() => void listSnapshots().then((d) => { setDays(d); setDay(d[0] ?? ''); }), []);
   const [undoable, setUndoable] = useState(false);
   useEffect(() => void beforeRestore(STORE_KEY).then((v) => setUndoable(!!v)), []);
+  /** Replace everything and reload — or say why it couldn't be written (the app then carries on as it was). */
+  const replaceThenReload = async (value: string) => {
+    try {
+      await replaceSaved(STORE_KEY, value);
+    } catch (e) {
+      return setMsg({ text: String((e as Error).message), bad: true });
+    }
+    window.location.reload();
+  };
   const undoRestore = async () => {
     const v = await beforeRestore(STORE_KEY);
     if (!v || !(await ask({ title: 'Undo the last restore?', body: 'Everything goes back to how it was just before you restored.', confirm: 'Undo restore' }))) return;
-    await replaceSaved(STORE_KEY, v);
-    window.location.reload();
+    await replaceThenReload(v);
   };
   const opts = useStore.persist.getOptions();
   const storeVersion = opts.version ?? 0;
-  const replaceAndReload = async (state: unknown) => {
-    await replaceSaved(STORE_KEY, JSON.stringify({ state, version: storeVersion }));
-    window.location.reload();
-  };
+  // (`version`: the format the state was saved in — a backup's own, so an older one is converted when it loads)
+  const replaceAndReload = (state: unknown, version = storeVersion) => replaceThenReload(JSON.stringify({ state, version }));
   const backup = async () => {
     const b = makeBackup(opts.partialize!(useStore.getState()) as Record<string, unknown>, storeVersion, APP_VERSION);
     if (await saveFile(`Worldline backup ${b.savedAt.slice(0, 10)}.json`, JSON.stringify(b), 'application/json')) setMsg({ text: 'Backup saved.' });
@@ -633,14 +639,13 @@ function DataPane() {
     const r = readBackup(await f.text(), storeVersion);
     if (!r.ok) return setMsg({ text: r.reason, bad: true });
     if (!(await ask({ title: 'Restore this backup?', body: `Everything is replaced with the backup from ${fmtWhen(new Date(r.backup.savedAt).getTime())}. Save a backup of what you have now first if you might want it.${synced}`, confirm: 'Restore', danger: true }))) return;
-    await replaceAndReload(r.backup.state);
+    await replaceAndReload(r.backup.state, r.backup.storeVersion);
   };
   const restoreSnapshot = async () => {
     if (!day || !(await ask({ title: `Go back to ${day}?`, body: `Everything is replaced with how it was on that day. Save a backup first if you might want what you have now.${synced}`, confirm: 'Restore snapshot', danger: true }))) return;
     const value = await snapshotValue(day);
     if (!value) return setMsg({ text: 'That snapshot couldn’t be read.', bad: true });
-    await replaceSaved(STORE_KEY, value);
-    window.location.reload();
+    await replaceThenReload(value);
   };
   const uninstall = async () => {
     if (!(await confirmUninstall())) return; // asked by the Mac itself (lib.rs): nothing happens before a yes there
@@ -761,7 +766,7 @@ function About() {
           <>
             <Row title={<span className="st-big">Worldline {APP_VERSION}</span>} note={appNote}>
               {update.state === 'ready' ? (
-                <button className="ce-btn primary" onClick={() => void restartToUpdate()}>{isApp() ? 'Restart to update' : 'Update now'}</button>
+                <button className="ce-btn primary" onClick={() => void restartToUpdateOr((m) => useStore.getState().showToast(m))}>{isApp() ? 'Restart to update' : 'Update now'}</button>
               ) : (
                 <button className="ce-btn primary" disabled={update.state === 'checking' || update.state === 'downloading'} onClick={() => void checkForUpdate(useStore.getState().setUpdate)}>
                   {update.state === 'checking' ? 'Checking…' : update.state === 'downloading' ? 'Downloading…' : 'Check for updates'}

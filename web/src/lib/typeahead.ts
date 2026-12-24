@@ -124,8 +124,16 @@ export function typeahead(
     for (const k of ranked.slice(0, 3)) {
       if (at < 0) break; // the title isn't one contiguous piece of what was typed
       const tag = calendars.find((c) => c.id === k.calendarId)?.name;
-      const tagText = tag && !/#\w/.test(raw) ? ` #${tag.split(/\s+/)[0].toLowerCase()}` : '';
-      const phrase = `${raw.slice(0, at)}${k.title}${raw.slice(at + typedTitle.length)}`.replace(/\s+/g, ' ').trim() + tagText;
+      const bare = `${raw.slice(0, at)}${k.title}${raw.slice(at + typedTitle.length)}`.replace(/\s+/g, ' ').trim();
+      let tagText = tag && !/#\w/.test(raw) ? ` #${tag.split(/\s+/)[0].toLowerCase()}` : '';
+      // Kept only if the sentence really lands in that calendar (as the week-ahead suggestions check theirs): two
+      // calendars sharing a first word, or a name like "R&D", gave a completion that went to the other calendar or
+      // left a piece of the tag ("&d") in the title.
+      if (tagText) {
+        const back = parseQuick(bare + tagText, calendars, now);
+        if (back.calendarId !== k.calendarId || back.title !== parseQuick(bare, calendars, now).title) tagText = '';
+      }
+      const phrase = bare + tagText;
       push({ phrase, reason: `${k.count > 1 ? `${k.count}× recently` : 'Seen recently'}${tag ? ` · ${tag}` : ''}` });
     }
   }

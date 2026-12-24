@@ -3,7 +3,7 @@
 // relays is guest/RemoteGuest.tsx; your app's poll results reuse PollGrid.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { format, formatDistanceToNowStrict } from 'date-fns';
-import { guestDays, heat, icsFor, meetingAt, type PublicView } from '../lib/booking';
+import { guestDays, heat, icsFor, meetingAt, pollNames, type PublicView } from '../lib/booking';
 import { fromEpochDay, localZone, zoneAbbr, zoneCity } from '../lib/zone';
 import { cls, fmtTimeRange, fmtTime, fmtTimeBare } from '../lib/format';
 
@@ -269,7 +269,7 @@ export function PollGrid({ v, mine, onChange, readOnly, extra, pick }: {
     const when = `${format(c, 'EEE MMM d')} · ${fmtTimeRange(c, c + hover.len * v.cellMin * MIN)}`;
     if (!open.has(c)) return <><b>{when}</b><span className="pg-tip">{readOnly ? 'You’re busy' : v.hostName ? `${v.hostName} isn’t available` : 'Not available'}</span></>;
     const free = h.get(c) ?? [];
-    const away = people.map((p) => p.name).filter((n) => !free.includes(n));
+    const away = pollNames(people).filter((n) => !free.includes(n));
     const you = !readOnly && mine.has(c);
     return (
       <>

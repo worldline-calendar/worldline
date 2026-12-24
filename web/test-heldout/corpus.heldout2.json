@@ -1079,10 +1079,10 @@
   "cal": null
  },
  {
-  "input": "quick 15 min sync with Bart at 2",
+  "input": "quick 15 min sync with Theo at 2",
   "cat": "ranges-durations",
   "kind": "event",
-  "title": "Sync with Bart",
+  "title": "Sync with Theo",
   "start": "2026-11-23 14:00",
   "end": "2026-11-23 14:15",
   "repeat": null,
@@ -1091,7 +1091,7 @@
   "cal": null,
   "alts": [
    {
-    "title": "Quick sync with Bart"
+    "title": "Quick sync with Theo"
    }
   ]
  },
@@ -2519,10 +2519,10 @@
   "cal": null
  },
  {
-  "input": "email Bart",
+  "input": "email Theo",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart",
+  "title": "Email Theo",
   "start": null,
   "end": null,
   "repeat": null,

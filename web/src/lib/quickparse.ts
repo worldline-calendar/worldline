@@ -81,7 +81,8 @@ interface RepeatInfo {
 }
 
 /** Pull repeat phrases out of the sentence. Only words that clearly mean "repeat" are taken. */
-function takeRepeat(input: string): RepeatInfo {
+/** `peek`: what a word set aside by shieldNames stands for (a month alone, "weekend" — hidden from the readers here). */
+function takeRepeat(input: string, peek: (x: string) => string = (x) => x): RepeatInfo {
   let t = ` ${input} `;
   let rule: Recurrence | undefined;
   let byDayGiven = false;
@@ -115,8 +116,9 @@ function takeRepeat(input: string): RepeatInfo {
       return ' ';
     });
   // "on the 1st and 15th", "the 15th and last day" with no "of each month": two days of the month can only repeat
+  // ("pay every 15th and 30th" too: "every" belongs to the rule, not the title)
   if (!rule)
-    t = t.replace(/\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\s*(?:,|and|&)\s*(?:the\s+)?(?:(\d{1,2})(?:st|nd|rd|th)|(last)(?:\s+day)?)\b/i, (_, a: string, b?: string, last?: string) => {
+    t = t.replace(/\b(?:(?:every|each)\s+|on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\s*(?:,|and|&)\s*(?:the\s+)?(?:(\d{1,2})(?:st|nd|rd|th)|(last)(?:\s+day)?)\b/i, (_, a: string, b?: string, last?: string) => {
       rule = { freq: 'monthly', interval: 1, byMonthDay: [+a, last ? -1 : +b!] };
       return ' ';
     });
@@ -130,6 +132,22 @@ function takeRepeat(input: string): RepeatInfo {
       const d = +(a ?? b!);
       if (!(d >= 1 && d <= 31) || (!/\d(?:st|nd|rd|th)|\bthe\b|\bevery\b|\bon\b/i.test(m))) return m;
       rule = { freq: 'monthly', interval: 1, byMonthDay: [d] };
+      return ' ';
+    });
+  // "anniversary every 4th of july": once a year, on that day (the day is left for the date reader)
+  const isMonth = (w: string) => new RegExp(`^(?:${MONTH_RE})$`, 'i').test(peek(w).trim());
+  if (!rule)
+    t = t.replace(new RegExp(`\\b(?:every|each)\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_RE}\\b|Zqx\\d+x)`, 'i'), (m: string, d: string, mon: string) => {
+      if (!(+d >= 1 && +d <= 31) || !isMonth(mon)) return m;
+      rule = { freq: 'yearly', interval: 1 };
+      return ` ${peek(mon)} ${d} `;
+    });
+  // "bills every 15th" (not "every 2nd day", "every 3rd friday", "every 2nd weekend")
+  if (!rule)
+    t = t.replace(new RegExp(`\\b(?:every|each)\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)\\b(?!\\s+(?:day|week|weekend|month|year|time|${WD}))`, 'i'), (m: string, a: string, at: number, all: string) => {
+      const next = /^\s+(?:of\s+)?(Zqx\d+x)/.exec(all.slice(at + m.length))?.[1];
+      if (!(+a >= 1 && +a <= 31) || (next && /weekend/i.test(peek(next)))) return m;
+      rule = { freq: 'monthly', interval: 1, byMonthDay: [+a] };
       return ' ';
     });
   if (!rule) take(/\bbi-?monthly\b|\bevery\s+(?:other|two|2)\s+months?\b/i, () => set('monthly', 2));
@@ -163,8 +181,8 @@ function takeRepeat(input: string): RepeatInfo {
       set('weekly', other ? 2 : 1, days(list)),
     );
   if (!rule)
-    take(/\b(?:every|each)\s+(other|second|2nd|third|3rd|\d+)?\s*(day|week|month|year)s?\b/i, (_, n, unit) => {
-      const k = !n ? 1 : /other|second|2nd/i.test(n) ? 2 : /third|3rd/i.test(n) ? 3 : +n;
+    take(/\b(?:every|each)\s+(other|second|third|\d+(?:st|nd|rd|th)?)?\s*(day|week|month|year)s?\b/i, (_, n, unit) => {
+      const k = !n ? 1 : /other|second/i.test(n) ? 2 : /third/i.test(n) ? 3 : Math.max(1, parseInt(n, 10)); // ("every 6th week")
       set(UNIT_FREQ[unit.toLowerCase()], k);
     });
   if (!rule) take(/\b(bi-?weekly|fortnightly)\b/i, () => set('weekly', 2));
@@ -184,12 +202,25 @@ function takeRepeat(input: string): RepeatInfo {
     }
   }
   // Timetable shorthand: "MWF", "TR", "TTh", "MTWRF" — and a list of weekdays with no "every": "mon wed fri", "tues/thurs"
-  if (!rule)
-    take(/(?<![\w'])(mtwrf|mtwthf|mwf|mw|tth|tuth|tr|wf)(?![\w'])/i, (_, code) => {
-      const c = code.toLowerCase().replace('th', 'r').replace('tu', 't');
+  // The two-letter ones are also people's initials, and that is what they are unless the sentence reads like a
+  // timetable: the code leads and the hour follows it ("MW 9am stats"), or it follows a course or a standing
+  // activity ("physics TR 2:30pm", "PHY 354 TR 10am", "gym MW"). "ping TR", "lunch TR", "coffee TR 3pm", "TR meeting
+  // 3pm" and "meeting with TR 3pm" are one event with a person. (The rule was the other way round — a code unless one
+  // of a list of words stood before it — and most ways of naming a person fell outside the list.)
+  if (!rule) {
+    const code = /(?<![\w'])(mtwrf|mtwthf|mwf|mw|tth|tuth|tr|wf)(?![\w'])/i.exec(t);
+    const short = !!code && code[1].length === 2;
+    const before = code ? t.slice(0, code.index) : '', after = code ? t.slice(code.index + code[0].length) : '';
+    const hourNext = /^\s*(?:at\s+|from\s+|@\s*)?\d/i.test(after);
+    const STANDING = /(?:\b(?:physics|phys|math|maths|calc|calculus|algebra|stats|statistics|chem|chemistry|bio|biology|astro|astronomy|english|french|spanish|german|history|econ|economics|psych|psychology|compsci|seminar|lecture|lec|lab|tutorial|tut|class|course|section|recitation|studio|practicum|colloquium|office hours|gym|yoga|swim|swimming|practice|training|rehearsal|pilates|spin|workout|lessons?|shift)|\b[A-Za-z]{2,4}\s?(?:\d{3}[A-Za-z]?|Zqx\d+x))\s*$/i; // (a course's number may be set aside: Zqx…)
+    const initials = short && !((before.trim() === '' && hourNext) || (STANDING.test(before) && (hourNext || after.trim() === '')));
+    if (code && !initials) {
+      t = t.slice(0, code.index) + ' ' + after;
+      const c = code[1].toLowerCase().replace('th', 'r').replace('tu', 't');
       const map: Record<string, number> = { m: 1, t: 2, w: 3, r: 4, f: 5 };
       set('weekly', 1, [...new Set([...c].map((ch) => map[ch]))].sort());
-    });
+    }
+  }
   if (!rule)
     take(new RegExp(`\\b(?:on\\s+)?(${WD}s?(?:\\s*(?:,|/|&|\\+|and|\\s)\\s*${WD}s?)+)\\b`, 'i'), (_, list) =>
       set('weekly', 1, [...new Set(list.split(/\s*(?:,|\/|&|\+|\band\b|\s)\s*/).map((w: string) => wdOf(w.trim())).filter((d: number | undefined): d is number => d !== undefined))].sort()),
@@ -207,9 +238,25 @@ function takeRepeat(input: string): RepeatInfo {
   }
   if (!rule) return { text: input, byDayGiven: false };
 
+  // "every tuesday 2pm till 4pm", "3 until 5", "3pm ends 4pm": the hour it ends at, left for the time reader ("to").
+  // Taken for the series' last day, "4pm" was today — the series ended before its first Tuesday, and nothing appeared.
+  const CLOCK = String.raw`(?:\d{1,2}(?::\d\d)?\s*[ap]\.?m\.?(?![a-z])|\d{1,2}:\d\d(?!\d))`;
+  t = t.replace(new RegExp(String.raw`\s+(?:until|till|til|through|thru|ending(?:\s+at)?|ends?(?:\s+at)?)\s+(?=${CLOCK})`, 'gi'), ' to ');
+  // …and a bare hour after one: "3 until 5", "3pm ends at 4". Only an hour of the clock's face (1–12), and not a
+  // number that goes on to be something else: "6 until 15" is until the 15th, "until 3 weeks from now" a length of
+  // time, "until 10 january" a date. (Any bare number counted: "gym every monday 6 until 15" ran 21 hours.)
+  t = t.replace(new RegExp(String.raw`(\b\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?)\s+(?:until|till|til|ends?(?:\s+at)?|ending(?:\s+at)?)\s+(1[0-2]|0?[1-9])(?=\s|$)(?!\s*(?:st|nd|rd|th)\b|\s+(?:${MONTH_RE}|weeks?|days?|months?|years?|hours?|hrs?|minutes?|mins?|times|sessions|occurrences)\b)`, 'gi'), '$1 to $2');
   let untilText: string | undefined;
   take(/\b(?:until|till|til|through|thru)\s+(?:the\s+)?end\s+of\s+(?:the\s+)?(month|year|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\b/i, (_, m) => {
     untilText = `end of ${m}`;
+  });
+  // ("until 3 weeks from now": a length of time — read as "until 3", "weeks" joined the title)
+  if (!untilText) take(/\b(?:until|till|til|through|thru)\s+((?:\d+|an?|one|two|three|four|five|six)\s+(?:days?|weeks?|months?|years?)\s+from\s+(?:now|today))\b/i, (_, d) => {
+    untilText = d;
+  });
+  // ("until 10 january": the day before the month — read as "until 10", the month was left behind as the event's day)
+  if (!untilText) take(new RegExp(String.raw`\b(?:until|till|til|through|thru|ending(?:\s+on)?|ends?)\s+((?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:${MONTH_RE})[a-z]*\.?(?:,?\s+\d{4})?)`, 'i'), (_, d) => {
+    untilText = d;
   });
   if (!untilText) take(/\b(?:until|till|til|through|thru|ending(?:\s+on)?|ends?)\s+((?:the\s+)?[\w/]+(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?)/i, (_, d) => {
     untilText = d;
@@ -278,6 +325,9 @@ function shieldNames(t: string): [string, (x: string) => string] {
 function normalize(input: string, now: Date) {
   let t = ` ${input.trim()} `;
   t = t.replace(/[.!?]+\s*$/, ' '); // dictation adds a final period
+  // "seminar now in room 1210 on Thursday at 3pm": with a day or an hour of its own later in the sentence, "now" says
+  // what has changed, not when (it was read as the time: an event today, this minute)
+  t = t.replace(/\bnow\s+(?=(?:in|at|on|is|will|starts?|moved)\b.*\b(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|tomorrow|tonight|\d{1,2}(?::\d\d)?\s*[ap]m|\d{1,2}:\d\d)\b)/i, '');
   // What people say to an assistant before the thing itself: "okay so um", "can you", "put … on my calendar",
   // "add an event called …", "book a meeting with …" (a verb with no article is the to-do itself: "book flights")
   for (let prev = ''; prev !== t; ) {
@@ -351,7 +401,8 @@ function normalize(input: string, now: Date) {
   t = t.replace(/\b(tmrw|tmrrw|tmr|tmw|tomoz)\b/gi, 'tomorrow').replace(/\btonite\b/gi, 'tonight');
   t = t.replace(/\b(lunchtime|midday)\b/gi, 'noon').replace(/\b(eod|end of (?:the )?day)\b/gi, '5pm');
   t = t.replace(/(\d)\s*(a|p)\.\s?m\.?/gi, '$1$2m'); // "3 p.m." → "3pm"
-  t = t.replace(/\b(\d{1,2})\s+([0-5]\d)\s*([ap]m)\b/gi, '$1:$2$3'); // dictated "6 30 pm"
+  // dictated "6 30 pm" — but not a day of the month and then a time ("jan 5 11am", "dec 31 10pm")
+  t = t.replace(/(?<!\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+)\b(1[0-2]|0?[1-9])\s+([0-5]\d)\s*([ap]m)\b/gi, '$1:$2$3');
   t = t.replace(/\b(\d{1,2})\.([0-5]\d)(?=\s*(?:[ap]m\b|$|\s))/gi, '$1:$2'); // "3.30"
   t = t.replace(/(\d)\s+([ap]m)\b/gi, '$1$2'); // "3 PM" → "3PM"
 
@@ -388,6 +439,11 @@ function normalize(input: string, now: Date) {
     return `${m} ${y}`;
   });
 
+  // "between noon and 2pm", "noon to 2", "10 until noon": noon as one end of a stretch is 12pm (as a word it was left
+  // out of the range: "between noon and 2pm" was noon for an hour, called "… between and 2pm")
+  t = t.replace(/\b(between|from)\s+(noon|midnight)\b(?=\s*(?:-|–|—|to|until|till|and)\s*\d)/gi, (_, w: string, n: string) => `${w} ${/noon/i.test(n) ? '12pm' : '12am'}`)
+    .replace(/\bnoon(?=\s*(?:-|–|—|to|until|till)\s*\d{1,2}(?::\d\d)?\s*(?:[ap]m)?(?![\w/]))/gi, '12pm')
+    .replace(/(\b\d{1,2}(?::\d\d)?\s*(?:[ap]m)?\s*(?:-|–|—|to|until|till|and)\s*)noon\b/gi, '$112pm');
   // Bare time ranges: "11-1", "2 to 4", "between 2 and 3" → "from 11 to 1" (not after a month: "oct 3-5")
   const range = new RegExp(
     `(?<![\\w/:])(?:between\\s+|from\\s+)?(${TIME})\\s*([ap]m)?\\s*(?:-|–|—|to|until|till|and)\\s*(${TIME})\\s*([ap]m)?(?![\\w/:])`,
@@ -435,6 +491,20 @@ function takeDuration(t: string): [string, number | undefined] {
     return ' ';
   });
   return [out, minutes];
+}
+
+/** The dates and times in `text`, each the next one ahead of `now`. A day named without a time is placed at noon, so
+ *  "ahead of now" in the afternoon put today's own date — "dec 11", "the 11th", the last day of the month — a year (or
+ *  a month) on. Read again from the start of today, today is still ahead: that reading is the one kept. */
+export function parseDates(text: string, now: Date): chrono.ParsedResult[] {
+  const results = chrono.parse(text, now, { forwardDate: true });
+  if (!results.some((r) => !r.start.isCertain('hour'))) return results;
+  const fromMorning = chrono.parse(text, startOfDay(now), { forwardDate: true });
+  return results.map((r) => {
+    if (r.start.isCertain('hour')) return r;
+    const alt = fromMorning.find((x) => x.index === r.index && x.text === r.text);
+    return alt && startOfDay(alt.start.date()).getTime() === startOfDay(now).getTime() ? alt : r;
+  });
 }
 
 /** A chrono match is trusted only if it names a day, a weekday or a time — not just a month. */
@@ -542,6 +612,9 @@ function resolveChains(t: string, now: Date) {
     const k = nOf(n);
     return dateWords(unit.toLowerCase() === 'month' ? addMonths(b, k) : addDays(b, unit.toLowerCase() === 'week' ? 7 * k : k));
   });
+  // "in 1 month" (also what "a month from today" was turned into): the same day next month, or its last day — on
+  // Jan 31 the date reader made it Mar 3
+  t = t.replace(new RegExp(`\\bin\\s+${NUM}\\s+months?\\b(?!\\s*['’]s)`, 'gi'), (_, n: string) => dateWords(addMonths(today, nOf(n))));
   t = t.replace(new RegExp(`\\b(?:the\\s+)?${WDX}\\s+after\\s+next\\b`, 'gi'), (_, w: string) => dateWords(addDays(coming(now, wdNum(w)), 7)));
   t = t.replace(new RegExp(`\\b${WDX}\\s+week\\b(?!\\s*(?:of|end))`, 'gi'), (m, w: string) => (/\b(?:next|this|last)\s*$/i.test(t.slice(0, t.indexOf(m))) ? m : dateWords(addDays(coming(now, wdNum(w)), 7))));
   t = t.replace(/\bend of next week\b/gi, () => dateWords(addDays(coming(now, 5), 7)));
@@ -651,7 +724,7 @@ export function parseQuick(input: string, calendars: CalendarSource[], now = new
     .replace(/(\d)\s*([ap])m{2,}\b/gi, '$1$2m').replace(/\btil\b/gi, 'till');
   input = input.replace(/\bb4\b/gi, 'before').replace(/\b2\s*mor+ow\b|\b2moro+w?\b/gi, 'tomorrow').replace(/\bweeknights?\b/gi, 'weekdays').replace(/\b(\w+)-long\b/gi, (m, u: string) => (/^(hour|day|week)$/i.test(u) ? `for 1 ${u}` : m));
   const [shielded, unshield] = shieldNames(fixDateTypos(input));
-  const repeat = takeRepeat(shielded);
+  const repeat = takeRepeat(shielded, unshield);
   if (repeat.rule) repeat.text = repeat.text.replace(/^(\s*)(1[0-2]|[1-9])(?=\s+[a-z])(?!\s+(?:am|pm|hours?|hrs?|mins?|minutes?|days?|weeks?|months?|times?)\b)/i, '$1at $2');
   const [afterLeadRaw, lead] = takeLead(repeat.text);
   const [afterLead, zone] = takeZone(afterLeadRaw);
@@ -687,7 +760,7 @@ export function parseQuick(input: string, calendars: CalendarSource[], now = new
   if (beforeDay) text = text.replace(/\bbefore\s+(?=\w)/i, ' ');
 
   // ---- 3. dates & times ---------------------------------------------------------------
-  const results = chrono.parse(text, now, { forwardDate: true }).filter(isSpecific);
+  const results = parseDates(text, now).filter(isSpecific);
   const relative = (r: chrono.ParsedResult) => /^(?:in|within)\s+\S+\s+(?:days?|weeks?|months?|years?)$/i.test(r.text.trim());
   const dateRes = results.find((r) => r.start.isCertain('day') || r.start.isCertain('weekday') || relative(r));
   const timeRes = results.find((r) => r.start.isCertain('hour'));
@@ -713,7 +786,8 @@ export function parseQuick(input: string, calendars: CalendarSource[], now = new
     const m = c.get('minute') ?? 0;
     // "at 7" → 7 PM; but "carpool 7:45", "yoga 6:30" (minutes, nothing evening-ish about it) → the morning
     const earlyWithMinutes = (h === 6 || h === 7) && m > 0 && /\b(?:carpool|commute|bus|train|drop[- ]?off|school|gym|run|jog|yoga|workout|swim|standup|stand-up|rounds|shift|breakfast|class|lecture|meds|alarm|wake)\b/i.test(input);
-    if (!c.isCertain('meridiem') && h >= 1 && h <= 7 && !morning && !earlyWithMinutes && !/\bbreakfast\b/i.test(input)) h += 12;
+    const clock24 = /(?:^|[^\d:])0\d:[0-5]\d/.test(timeRes.text); // "07:30" is written on the 24-hour clock: the morning
+    if (!c.isCertain('meridiem') && h >= 1 && h <= 7 && !morning && !earlyWithMinutes && !clock24 && !/\bbreakfast\b/i.test(input)) h += 12;
     // "dinner at 8", "movie 9", "drinks at 10": evening things at 8–11 are in the evening
     if (!c.isCertain('meridiem') && h >= 8 && h <= 11 && !morning && /\b(?:dinner|supper|drinks|party|movie|film|show|concert|game night|date night|bar|pub|trivia|karaoke|gig|club)\b/i.test(input)) h += 12;
     // "from 10:30 until 12pm": the end's PM doesn't make the start 10:30 PM
@@ -752,6 +826,9 @@ export function parseQuick(input: string, calendars: CalendarSource[], now = new
       timeFromWords = true;
       start = at(day, minutes);
       if (!dateRes && start < now) start = addDays(start, 1); // "lunch with Sam" after noon → tomorrow
+      // "party tonight", typed at 11:30 pm: later tonight — 7 pm has long gone by (just after 7 it is still 7)
+      if (/\btonight\b/i.test(context) && start.getTime() + 60 * MIN <= now.getTime() && startOfDay(start).getTime() === startOfDay(now).getTime())
+        start = at(day, Math.min(23 * 60 + 30, Math.ceil((now.getHours() * 60 + now.getMinutes() + 1) / 30) * 30));
 
       end = new Date(start.getTime() + (durMin ?? prefs.defaultEventMin) * MIN);
     } else {
@@ -856,7 +933,8 @@ export function parseQuick(input: string, calendars: CalendarSource[], now = new
       start = d;
       end = new Date(d.getTime() + len);
     } else if (recurrence.freq === 'weekly') recurrence.byDay = [start.getDay()];
-    const endOf = repeat.untilText && /^end of (\w+)/i.exec(repeat.untilText);
+    const untilText = repeat.untilText && unshield(repeat.untilText); // (a month alone was set aside as a possible name)
+    const endOf = untilText && /^end of (\w+)/i.exec(untilText);
     if (endOf) {
       // "until end of december / the month / the year": through that month's (or year's) last day
       const w = endOf[1].toLowerCase();
@@ -865,9 +943,29 @@ export function parseQuick(input: string, calendars: CalendarSource[], now = new
       const last = w === 'year' ? new Date(base.getFullYear(), 11, 31) : w === 'month' ? new Date(base.getFullYear(), base.getMonth() + 1, 0)
         : new Date(base.getFullYear() + (mi < base.getMonth() ? 1 : 0), mi + 1, 0);
       recurrence.until = addDays(startOfDay(last), 1).getTime() - 1;
-    } else if (repeat.untilText) {
-      const u = chrono.parse(normalize(repeat.untilText, now), now, { forwardDate: true })[0];
-      if (u) recurrence.until = addDays(startOfDay(u.start.date()), 1).getTime() - 1; // through the end of that day
+    } else if (untilText) {
+      // "until april": up to April — its last day is March's. (A month alone is no day to chrono: without this the
+      // series never ended.)
+      const month = /^(?:the\s+)?((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)(?:,?\s+(\d{4}))?$/i.exec(untilText.trim());
+      const mi = month ? ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(month[1].toLowerCase().slice(0, 3)) : -1;
+      if (month && mi >= 0) {
+        const y = month[2] ? +month[2] : start.getFullYear() + (new Date(start.getFullYear(), mi, 1) <= start ? 1 : 0);
+        recurrence.until = new Date(y, mi, 1).getTime() - 1;
+      } else if (/^(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?$/i.test(untilText.trim())) {
+        // "until 15", "until the 15th": the next 15th from the first day
+        const d = parseInt(untilText.replace(/\D+/g, ''), 10);
+        if (d >= 1 && d <= 31) {
+          let u = new Date(start.getFullYear(), start.getMonth(), d);
+          for (let k = 1; (u.getDate() !== d || u < startOfDay(start)) && k < 4; k++) u = new Date(start.getFullYear(), start.getMonth() + k, d);
+          if (u.getDate() === d) recurrence.until = addDays(startOfDay(u), 1).getTime() - 1;
+        }
+      } else if (/^(?:19|20)\d\d$/.test(untilText.trim())) {
+        // "until 2027": up to that year — its last day is the year before's (a year alone is no day either)
+        if (+untilText.trim() > start.getFullYear()) recurrence.until = new Date(+untilText.trim(), 0, 1).getTime() - 1;
+      } else {
+        const u = parseDates(normalize(untilText, now), now)[0];
+        if (u) recurrence.until = addDays(startOfDay(u.start.date()), 1).getTime() - 1; // through the end of that day
+      }
     }
     if (repeat.times) {
       const n = repeat.times;

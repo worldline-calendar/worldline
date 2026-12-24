@@ -1,0 +1,3 @@
+# not source: `tauri dev` needn't rebuild the app when these change
+reader/bin/
+gen/

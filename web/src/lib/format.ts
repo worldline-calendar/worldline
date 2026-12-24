@@ -49,3 +49,10 @@ export function fmtHour(h: number) {
 export const fmtWhen = (t: number) => `${new Date(t).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${fmtTime(t)}`;
 
 export const cls = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(' ');
+
+/** Text for matching by words: lower case, accents folded ("Café" → "cafe", "Zürich" → "zurich"). */
+export const fold = (s: unknown) =>
+  String(s ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();

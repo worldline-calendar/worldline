@@ -16,6 +16,12 @@ describe('pasted text: code or notes?', () => {
     expect(looksLikeCode('[] reply to Sam\n[] renew the library books')).toBe(false);
     expect(looksLikeCode('Notes from the meeting:\nwe should rerun with a = 0.94\nand check the flux')).toBe(false);
     expect(looksLikeCode('conda activate CLAUDE')).toBe(false); // (one line: inline `code` is for that)
+    // a heading written with "#" and a sentence with "=" in it are notes (fourth inspection)
+    expect(looksLikeCode('# Meeting notes\nTotal = 40 hours')).toBe(false);
+    expect(looksLikeCode('# Budget\n# Travel\nTotal = 40 hours\nOwner = Morgan')).toBe(false);
+    // …and their twins: a comment over real code, and assignments written as code
+    expect(looksLikeCode('# load the run\nx = np.load("run.npy")')).toBe(true);
+    expect(looksLikeCode('a = 0.94\nrisco = r_isco(a)\nflux = phi / np.sqrt(mdot)')).toBe(true);
   });
 });
 

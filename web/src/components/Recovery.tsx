@@ -31,8 +31,12 @@ export function Recovery({ reason, crash }: { reason: string; crash?: Error }) {
   const fromFile = async (f: File) => {
     const r = readBackup(await f.text(), STORE_VERSION);
     if (!r.ok) return setMsg(r.reason);
-    await replaceSaved(KEY, JSON.stringify({ state: r.backup.state, version: r.backup.storeVersion }));
-    done();
+    try {
+      await replaceSaved(KEY, JSON.stringify({ state: r.backup.state, version: r.backup.storeVersion }));
+      done();
+    } catch (e) {
+      setMsg(String((e as Error).message));
+    }
   };
   return (
     <div className="rc">
@@ -49,7 +53,7 @@ export function Recovery({ reason, crash }: { reason: string; crash?: Error }) {
         {undo && (
           <div className="rc-row">
             <span>Undo the last restore (go back to just before it):</span>
-            <button className="ce-btn" onClick={() => void replaceSaved(KEY, undo).then(done)}>Undo restore</button>
+            <button className="ce-btn" onClick={() => void replaceSaved(KEY, undo).then(done, (e: Error) => setMsg(String(e.message)))}>Undo restore</button>
           </div>
         )}
         {isApp() && days.length > 0 && (

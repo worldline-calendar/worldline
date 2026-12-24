@@ -7,6 +7,7 @@ import type { CalEvent, CalendarSource, Range, ViewMode } from './types';
 import { DEFAULT_CALENDARS, DEMO_HABIT_IDS, makeDemoEvents, makeDemoHabits, makeDemoProjects, makeDemoTasks } from './mock';
 import { appendItem, docOf, emptyDoc, isEmptyDoc, migrateV1, removeAt, setAttrsAt, textToDoc, todaysNote, todoNode, type DocNode, type IdeaRow, type LogEntry, type Project, type Source, type Thread } from '../lib/projects';
 import type { Habit, HabitLog, HabitNotes } from '../lib/habits';
+import { SKIP } from '../lib/habits';
 import type { ThemeId } from '../lib/theme';
 import { DEFAULT_SETTINGS, normalizeSettings, type AppSettings } from './settings';
 import { setPrefs } from '../lib/prefs';
@@ -26,6 +27,8 @@ import { cleanCalendar, cleanEvent, cleanHabit, cleanLink, cleanList, cleanLogEn
 import type { UpdateStatus } from '../lib/updates';
 import { rebaseList, rebaseNested } from '../lib/sync/rebase';
 import type { SyncStatus } from '../lib/sync/status';
+import { pruneKnown } from '../lib/macCalendars';
+import type { Dirty } from '../lib/sync/model';
 
 export const DRAFT_ID = '__draft__';
 export const DAYS_IN_VIEW: Record<Exclude<ViewMode, 'month'>, number> = { day: 1, '3day': 3, week: 7 };
@@ -191,11 +194,16 @@ interface State {
   updateHabit: (id: string, patch: Partial<Habit>) => void;
   deleteHabit: (id: string) => void;
   /** Set how much was done on a day (epoch day); 0 clears it. */
-  setHabitAmount: (id: string, day: number, amount: number) => void;
+  /** Log a day: an amount, SKIP for a rest day, or 0 to clear it. `credited`: the day is ticked by the calendar —
+   *  then 0 is kept as "not done" (cleared, the calendar's tick would count again). */
+  setHabitAmount: (id: string, day: number, amount: number, credited?: boolean) => void;
   links: BookingLink[]; // scheduling links (book a time / group poll)
   /** Calendars on this Mac: what each event looked like when Worldline and the Calendar app last agreed
    *  (data/macCalendars.ts). Saved with the data — so a restored backup brings its own — but never synced. */
   macKnown: Record<string, string>;
+  /** (sync) What this device changed that its saved sync document may not hold yet (lib/sync/model.ts → Dirty). */
+  syncDirty: Dirty;
+  setSyncDirty: (d: Dirty) => void;
   setMacKnown: (k: Record<string, string>) => void;
   myName: string; // shown to guests on your links
   view: ViewMode;
@@ -384,10 +392,23 @@ const savedStorage: PersistStorage<unknown> = {
   },
 };
 
+/** Timed series saved without a zone (made with the event card's Repeat menu, before v0.20.12) get the home zone:
+ *  left without one they'd follow the device around. Noted as this device's change, so it reaches the others. */
+function seriesZones(saved: Partial<State>): Partial<State> {
+  const zone = saved.homeZone && isZone(saved.homeZone) ? saved.homeZone : localZone();
+  const ids: string[] = [];
+  const events = saved.events?.map((e) => (e.recurrence && !e.allDay && !e.timeZone ? (ids.push(e.id), { ...e, timeZone: zone }) : e));
+  if (!ids.length) return saved;
+  const dirty = saved.syncDirty ?? {};
+  const mine = { ...dirty.c?.events };
+  for (const id of ids) if (mine[id] !== true) mine[id] = [...new Set([...(mine[id] ?? []), 'timeZone'])];
+  return { ...saved, events, syncDirty: { ...dirty, c: { ...dirty.c, events: mine } } };
+}
+
 /** The fields the app saves (persist → partialize) — the only ones loading may set. */
-const SAVED = ['calendars', 'events', 'view', 'hourH', 'defaultCalendarId', 'skipped', 'dismissed', 'homeZone', 'showHomeHours', 'showDeadlines', 'showTasks', 'collapsed', 'sideOrder', 'tasks', 'habits', 'habitLog', 'habitNotes', 'projects', 'threads', 'projectLog', 'page', 'theme', 'links', 'myName', 'macKnown'] as const;
+const SAVED = ['calendars', 'events', 'view', 'hourH', 'defaultCalendarId', 'skipped', 'dismissed', 'homeZone', 'showHomeHours', 'showDeadlines', 'showTasks', 'collapsed', 'sideOrder', 'tasks', 'habits', 'habitLog', 'habitNotes', 'projects', 'threads', 'projectLog', 'page', 'theme', 'links', 'myName', 'macKnown', 'syncDirty'] as const;
 const LISTS = new Set(['calendars', 'events', 'skipped', 'dismissed', 'sideOrder', 'tasks', 'habits', 'projects', 'threads', 'projectLog', 'links']);
-const MAPS = new Set(['collapsed', 'habitLog', 'habitNotes', 'macKnown']);
+const MAPS = new Set(['collapsed', 'habitLog', 'habitNotes', 'macKnown', 'syncDirty']);
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const num = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
 /** Saved data → only valid fields and records (anything else keeps the app's current value). Exported for tests. */
@@ -399,7 +420,11 @@ export function cleanSaved(persisted: unknown, current: Pick<State, 'view' | 'ho
     const v = persisted[k];
     if (LISTS.has(k)) {
       if (!Array.isArray(v)) continue;
-      out[k] = k === 'sideOrder' ? v.filter((x) => typeof x === 'string') : v.filter((x) => isObj(x) || (k === 'skipped' || k === 'dismissed'));
+      // (each list's own kind of entry: a number or a null among the skipped dates made the suggestions throw)
+      out[k] =
+        k === 'sideOrder' || k === 'dismissed' ? v.filter((x) => typeof x === 'string')
+        : k === 'skipped' ? v.filter((x) => isObj(x) && isStr(x.key) && isNum(x.at))
+        : v.filter((x) => isObj(x));
     } else if (MAPS.has(k)) {
       if (isObj(v)) out[k] = v;
     } else out[k] = v;
@@ -432,11 +457,19 @@ export const useStore = create<State>()(
       };
       /** A change that isn't an undo step (showing / hiding a calendar, a subscription's refresh, a Mac calendar coming
        *  or going) is made in the undo history too — otherwise ⌘Z on an older edit would bring the old calendars back. */
+      /** The undo history with every step changed by `f`. The draft's own step (draftSnap) is found by being that very
+       *  object: it's followed to its changed copy, or leaving the draft could no longer take its step away. */
+      const carry = (past: Snapshot[], f: (s: Snapshot) => Snapshot) =>
+        past.map((p) => {
+          const q = f(p);
+          if (p === draftSnap) draftSnap = q;
+          return q;
+        });
       type Cal = Pick<Snapshot, 'events' | 'calendars'>;
       const beyondUndo = (fn: (x: Cal) => Partial<Cal>) =>
         set((s) => {
           const apply = <T extends Cal>(x: T): T => ({ ...x, ...fn(x) });
-          return { ...fn(s), past: s.past.map(apply), future: s.future.map(apply) };
+          return { ...fn(s), past: carry(s.past, apply), future: s.future.map(apply) };
         });
 
       return {
@@ -452,6 +485,8 @@ export const useStore = create<State>()(
         links: [],
         macKnown: {},
         setMacKnown: (macKnown) => set({ macKnown }),
+        syncDirty: {},
+        setSyncDirty: (syncDirty) => set({ syncDirty }),
         myName: '',
         linkSync: {},
         view: initialView,
@@ -514,21 +549,25 @@ export const useStore = create<State>()(
         openDrop: (what) => set({ drop: { open: true, ...what }, quickAddOpen: false, searchOpen: false }),
         closeDrop: () => set({ drop: { open: false } }),
         addMany: (fn) => {
-          const before = get().past.length;
+          // The history as it was, plus one step: how things stood before the batch. (Not worked out from the steps the
+          // batch pushed: the history holds 50, so a dropped timetable of 120 pushed its own first steps out, and ⌘Z
+          // then took back only the last 50 of them.)
+          const before = get().past;
+          const first = snap(get());
           fn();
-          set((s) => ({ past: s.past.slice(0, Math.min(s.past.length, before + 1)) }));
+          set((s) => (s.past === before ? {} : { past: [...before.slice(-49), first] }));
         },
         setHourH: (h) => set({ hourH: Math.min(HOUR_H_RANGE[1], Math.max(HOUR_H_RANGE[0], h)) }),
         addCalendar: (name, color) => {
           record();
           const id = `cal-${newId()}`;
-          set((s) => ({ calendars: [...s.calendars, { id, name: name.trim() || 'Untitled', color, visible: true, account: 'Local' }] }));
+          set((s) => ({ calendars: [...s.calendars, { id, name: name.trim() || 'Untitled', color, visible: true, account: 'Local' }], links: joinLinks(s.links, id) }));
           return id;
         },
         subscribeCalendar: (url, name, color) => {
           record();
           const id = `sub-${newId()}`;
-          set((s) => ({ calendars: [...s.calendars, { id, name: name.trim() || 'Subscribed calendar', color, visible: true, account: 'Subscribed', url: normalizeFeedUrl(url), autoName: !name.trim() }] }));
+          set((s) => ({ calendars: [...s.calendars, { id, name: name.trim() || 'Subscribed calendar', color, visible: true, account: 'Subscribed', url: normalizeFeedUrl(url), autoName: !name.trim() }] })); // (a feed of other people's events doesn't join the open links: joinLinks)
           void get().refreshCalendar(id);
           return id;
         },
@@ -559,6 +598,7 @@ export const useStore = create<State>()(
           set((s) => ({
             calendars: [...s.calendars, { id, name: feed.name || fallbackName || 'Imported', color: feed.color ?? color, visible: true, account: 'Local' }],
             events: [...s.events, ...feed.events.map((e) => encodeEvent({ ...e, id: `ics-${newId()}`, calendarId: id, createdAt: Date.now() }))],
+            links: joinLinks(s.links, id),
           }));
           return { id, count: feed.events.length };
         },
@@ -574,9 +614,15 @@ export const useStore = create<State>()(
           record(`cal:${id}:${Object.keys(patch).sort().join()}`);
           set((s) => ({ calendars: s.calendars.map((c) => (c.id === id ? { ...c, ...patch, ...(patch.name !== undefined ? { autoName: false } : {}) } : c)) }));
         },
-        addMacCalendar: (c) => beyondUndo((x) => ({ calendars: x.calendars.some((y) => y.id === c.id) ? x.calendars.map((y) => (y.id === c.id ? { ...y, ...c } : y)) : [...x.calendars, c] })),
+        addMacCalendar: (c) => {
+          const isNew = !get().calendars.some((y) => y.id === c.id);
+          beyondUndo((x) => ({ calendars: x.calendars.some((y) => y.id === c.id) ? x.calendars.map((y) => (y.id === c.id ? { ...y, ...c } : y)) : [...x.calendars, c] }));
+          if (isNew && c.mac?.writable) set((s) => ({ links: joinLinks(s.links, c.id) })); // (a read-only one is a feed: joinLinks)
+        },
         removeMacCalendar: (id) => {
           beyondUndo((x) => ({ calendars: withWritable(x.calendars.filter((c) => c.id !== id)), events: x.events.filter((e) => e.calendarId !== id) }));
+          // (what its events looked like is forgotten with it: shown again later, they're new — never "deleted here")
+          set((s) => ({ macKnown: pruneKnown(s.macKnown, new Set(s.calendars.map((c) => c.id))) }));
           set((s) => (s.defaultCalendarId === id || !s.calendars.some((c) => c.id === s.defaultCalendarId) ? { defaultCalendarId: newEventCalendarId({ calendars: s.calendars, defaultCalendarId: '' }) } : {}));
         },
         deleteCalendar: (id, moveTo) => {
@@ -639,7 +685,7 @@ export const useStore = create<State>()(
           const gone = (e: CalEvent) => e.bookedVia === id && e.end > now;
           // also out of the undo history, so undoing an earlier edit can't bring a cancelled meeting back
           const without = (x: Snapshot) => ({ ...x, events: x.events.filter((e) => !gone(e)) });
-          set((x) => ({ links: x.links.filter((l) => l.id !== id), events: x.events.filter((e) => !gone(e)), past: x.past.map(without), future: x.future.map(without) }));
+          set((x) => ({ links: x.links.filter((l) => l.id !== id), events: x.events.filter((e) => !gone(e)), past: carry(x.past, without), future: x.future.map(without) }));
         },
         clearFinishedLinks: () => set((x) => ({ links: x.links.filter((l) => !isFinished(l)) })),
         setMyName: (myName) => set({ myName }),
@@ -664,7 +710,7 @@ export const useStore = create<State>()(
           const withEvs = (x: Snapshot) => ({ ...x, events: [...x.events, ...evs] });
           set((x) => ({
             events: [...x.events, ...evs],
-            past: evs.length ? x.past.map(withEvs) : x.past,
+            past: evs.length ? carry(x.past, withEvs) : x.past,
             future: evs.length ? x.future.map(withEvs) : x.future,
             links: x.links.map((l) =>
               l.id !== linkId
@@ -685,7 +731,6 @@ export const useStore = create<State>()(
         scheduleFromPoll: (linkId, start) => {
           const link = get().links.find((l) => l.id === linkId);
           if (!link) return;
-          record();
           const id = newId();
           const names = link.responses.map((r) => r.name).join(', ');
           const ev: CalEvent = {
@@ -693,10 +738,14 @@ export const useStore = create<State>()(
             location: link.location, notes: names ? `Scheduled with ${names} through your “${link.title}” poll.` : undefined,
             bookedVia: link.id, createdAt: Date.now(),
           };
-          set((x) => ({ events: [...x.events, ev], links: x.links.map((l) => (l.id === linkId ? { ...l, closed: true, finalStart: start } : l)) }));
+          // Not an undo step: the poll closes and everyone who answered is told the time — ⌘Z can't unsay that, and used to
+          // take the meeting off the calendar while leaving the poll closed and announced. (The meeting goes into the
+          // undo history too, so undoing an earlier edit doesn't remove it.) To change your mind: delete the meeting.
+          const withEv = (s: Snapshot) => ({ ...s, events: [...s.events, ev] });
+          set((x) => ({ events: [...x.events, ev], links: x.links.map((l) => (l.id === linkId ? { ...l, closed: true, finalStart: start } : l)), past: carry(x.past, withEv), future: x.future.map(withEv) }));
           get().flash(id);
           get().goTo(start);
-          get().showToast(`Scheduled “${link.title}” · ${fmtWhen(start)}`, true, id);
+          get().showToast(`Scheduled “${link.title}” · ${fmtWhen(start)}`, false, id);
         },
         addTask: ({ title, due, parentId }) => {
           record();
@@ -963,7 +1012,9 @@ export const useStore = create<State>()(
           set({
             ...(rest as Partial<State>),
             ...(settings ? { settings: normalizeSettings({ ...x.settings, ...settings }) } : {}),
-            past: x.past.map(move),
+            // (a Mac calendar another device stopped showing: forgotten here too — see removeMacCalendar)
+            ...(Array.isArray(rest.calendars) ? { macKnown: pruneKnown(x.macKnown, new Set((rest.calendars as CalendarSource[]).map((c) => c.id))) } : {}),
+            past: carry(x.past, move),
             future: x.future.map(move),
           });
         },
@@ -997,11 +1048,14 @@ export const useStore = create<State>()(
             return { habitNotes: { ...s.habitNotes, [id]: days } };
           });
         },
-        setHabitAmount: (id, day, amount) => {
+        setHabitAmount: (id, day, amount, credited = false) => {
           record(`habit:${id}:${day}`); // (typing "12" is one undo step, not two)
           set((s) => {
             const days = { ...(s.habitLog[id] ?? {}) };
+            // (A rest day is stored as SKIP = −1: "amount > 0" alone threw it away, so "Rest day" did nothing.)
             if (amount > 0) days[day] = amount;
+            else if (amount < 0) days[day] = SKIP;
+            else if (credited) days[day] = 0;
             else delete days[day];
             return { habitLog: { ...s.habitLog, [id]: days } };
           });
@@ -1026,13 +1080,23 @@ export const useStore = create<State>()(
             lockedToast(get, id);
             return id;
           }
-          if (patch.calendarId !== undefined) {
+          // (a deadline or a to-do belongs to no calendar: the card's Deadline switch sets it to none)
+          if (patch.calendarId !== undefined && !(patch.calendarId === '' && (patch.kind ?? resolveEvent(get().events, id)?.kind))) {
             const to = get().calendars.find((c) => c.id === patch.calendarId);
             if (!to || readOnly(to)) {
               get().showToast(`${to?.name ?? 'That calendar'} is read-only — events can’t be moved into it`, false);
               return id;
             }
           }
+          // An event of the Mac's that changes calendar, or gains or loses a repeat here, can't be saved over the Mac's
+          // one (it lives in its calendar, as a single event): it's made anew there, and the old one deleted
+          // (lib/macCalendars.ts does both once the tie is gone).
+          const cur = resolveEvent(get().events, id);
+          if (cur?.ext && ((patch.calendarId !== undefined && patch.calendarId !== cur.calendarId) || ('recurrence' in patch && !cur.ext.recurring && (patch.recurrence || cur.recurrence))))
+            patch = { ...patch, ext: undefined };
+          // A repeat set from the event card: the series repeats on the clock of where it's set, as one made repeating
+          // from the start does (createEvent). Without a zone it would follow whatever zone the device is in.
+          if (patch.recurrence && cur && !cur.timeZone && !patch.timeZone && !(patch.allDay ?? cur.allDay)) patch = { ...patch, timeZone: localZone() };
           record(coalesce ? `${id}:${Object.keys(patch).sort().join()}` : undefined);
           const r = updateEvent(get().events, id, patch, scope, newId);
           set((s) => ({ events: r.events, selectedId: s.selectedId === id ? r.id : s.selectedId }));
@@ -1108,8 +1172,10 @@ export const useStore = create<State>()(
             selectedId: resolveEvent(next.events, selectedId) ? selectedId : null,
           });
         },
-        resetDemo: () =>
-          set({ events: makeDemoEvents().map(encodeEvent), tasks: makeDemoTasks(), ...makeDemoHabits(), habitNotes: {}, ...makeDemoProjects(), links: [], calendars: DEFAULT_CALENDARS, selectedId: null, past: [], future: [], skipped: [], dismissed: [] }),
+        resetDemo: () => {
+          void dataReplaced(); // (sync stops first, as in startFresh: the demo must never go out as everyone's data)
+          set({ events: makeDemoEvents().map(encodeEvent), tasks: makeDemoTasks(), ...makeDemoHabits(), habitNotes: {}, ...makeDemoProjects(), links: [], calendars: DEFAULT_CALENDARS, selectedId: null, past: [], future: [], skipped: [], dismissed: [], macKnown: {} });
+        },
       };
     },
     {
@@ -1140,7 +1206,7 @@ export const useStore = create<State>()(
       // settings saved by an older version (or none): fill in the rest from the defaults
       // Saved data (or a restored backup) → state: only the saved fields, each checked — a damaged or hand-edited file
       // must not replace the app's own functions or leave a record that crashes drawing on every launch.
-      merge: (persisted, current) => ({ ...current, ...cleanSaved(persisted, current), settings: normalizeSettings((persisted as Partial<State> | undefined)?.settings) }),
+      merge: (persisted, current) => ({ ...current, ...seriesZones(cleanSaved(persisted, current)), settings: normalizeSettings((persisted as Partial<State> | undefined)?.settings) }),
       partialize: (s) => ({
         calendars: s.calendars,
         events: s.events,
@@ -1168,10 +1234,23 @@ export const useStore = create<State>()(
         links: s.links,
         myName: s.myName,
         macKnown: s.macKnown,
+        syncDirty: s.syncDirty,
       }),
     },
   ),
 );
+
+/** A calendar added now counts as busy for the scheduling links that are still open — a link's list of calendars
+ *  was fixed the day it was made, so a guest could book over a meeting in a calendar added (or subscribed to, or
+ *  connected from the Calendar app) since. It can be unticked in the link's editor like any other.
+ *  Only a calendar of your own does: a feed you subscribe to (the department's seminars, holidays) or a read-only
+ *  Calendar-app calendar holds things you may not attend, and joined unseen it took slots away from every open link.
+ *  It can be ticked in the link's editor; the subscribe box says so. */
+function joinLinks(links: BookingLink[], calendarId: string): BookingLink[] {
+  return links.some((l) => !l.closed && !l.blockingCalendars.includes(calendarId))
+    ? links.map((l) => (!l.closed && !l.blockingCalendars.includes(calendarId) ? { ...l, blockingCalendars: [...l.blockingCalendars, calendarId] } : l))
+    : links;
+}
 
 // The settings plain helpers need (week start, 24-hour time, parser defaults) — copied over whenever they change.
 const applyPrefs = (s: AppSettings) =>

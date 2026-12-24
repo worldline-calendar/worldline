@@ -42,8 +42,11 @@ export function workingDays(e: CalEvent, now = Date.now()) {
 export function countdown(e: CalEvent, now = Date.now()) {
   const ms = e.start - now;
   if (ms < 0) {
-    const late = -daysLeft(e, now);
-    return late === 0 ? `Overdue · ${Math.max(1, Math.round(-ms / 3_600_000))} h` : `Overdue · ${late} day${late === 1 ? '' : 's'}`;
+    // (by time passed, not by the date: two minutes after a 23:59 deadline isn't "a day")
+    if (-ms < 3_600_000) return `Overdue · ${Math.max(1, Math.round(-ms / 60_000))} min`;
+    if (-ms < 86_400_000) return `Overdue · ${Math.round(-ms / 3_600_000)} h`;
+    const late = Math.max(1, -daysLeft(e, now));
+    return `Overdue · ${late} day${late === 1 ? '' : 's'}`;
   }
   if (ms < 6 * 3_600_000) return ms < 3_600_000 ? `in ${Math.max(1, Math.round(ms / 60_000))} min` : `in ${Math.round(ms / 3_600_000)} h`;
   if (isSameDay(e.start, now)) return `Today ${fmtTime(e.start)}`;

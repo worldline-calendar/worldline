@@ -338,7 +338,7 @@ export function bigState(o: BigOptions) {
       if (ok) bookings.push({ id: r.hex(16), name: r.pick(NAMES), start, end: start + 30 * MIN, createdAt: start - DAY, guestKey: pk });
     }
     links.push({
-      id: r.hex(8), mode, title: `Meeting ${i}`, hostName: 'Braden', durationMin: 30, days: Array.from({ length: 10 }, (_, k) => first + k), firstDay: first, lastDay: first + 14, weekdays: [1, 2, 3, 4, 5],
+      id: r.hex(8), mode, title: `Meeting ${i}`, hostName: 'Morgan', durationMin: 30, days: Array.from({ length: 10 }, (_, k) => first + k), firstDay: first, lastDay: first + 14, weekdays: [1, 2, 3, 4, 5],
       windowStart: 540, windowEnd: 1020, timeZone: 'America/Toronto', blockingCalendars: ['personal', 'research'], calendarId: 'research', bufferMin: 0, noticeMin: 60, createdAt,
       singleUse: mode === 'book' && r.chance(0.5), closed: createdAt < now - 60 * DAY, bookings, decisions,
       nostr: { sk: r.hex(64), secret: r.hex(64), lastPub: Math.floor(createdAt / 1000) },
@@ -351,7 +351,7 @@ export function bigState(o: BigOptions) {
 
   return {
     calendars, events, tasks, habits, habitLog, habitNotes, projects, threads, projectLog, links, macKnown, skipped, dismissed,
-    defaultCalendarId: 'personal', myName: 'Braden', homeZone: 'America/Toronto',
+    defaultCalendarId: 'personal', myName: 'Morgan', homeZone: 'America/Toronto',
   };
 }
 export type BigState = ReturnType<typeof bigState>;

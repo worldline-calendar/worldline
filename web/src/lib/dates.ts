@@ -2,7 +2,7 @@
 // Views work in these indices (like grid cells) and convert to real dates at the edges. Day 0 is a calendar date, not
 // an instant: the indices count calendar days in whatever zone the Mac is in now, so they stay right after the zone
 // changes (travelling) while the app is open.
-import { getWeek } from 'date-fns';
+import { addDays, getWeek, startOfDay } from 'date-fns';
 
 // The first day of the week (0 = Sunday, 1 = Monday) — Settings → General. Day 0 is always a week's first day, so a
 // month view row is days 7k … 7k+6. Changing it moves day 0; the views redraw (App keys them on it).
@@ -66,3 +66,11 @@ export const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.ma
 
 /** The week number of a date: ISO weeks (Monday start, week 1 holds Jan 4) or US weeks (Sunday start, week 1 holds Jan 1). */
 export const weekNumber = (t: Date | number) => getWeek(t, { weekStartsOn, firstWeekContainsDate: weekStartsOn === 1 ? 4 : 1 });
+
+/** The days (local midnights) in [from, to) that an event is on: a trip marks every one of its days, not only the first. */
+export function daysCovered(e: { start: number; end: number }, from: number, to: number): number[] {
+  const out: number[] = [];
+  const end = Math.min(Math.max(e.end, e.start + 1), to); // (no length: still on its day)
+  for (let d = startOfDay(Math.max(e.start, from)); d.getTime() < end; d = addDays(d, 1)) out.push(d.getTime());
+  return out;
+}

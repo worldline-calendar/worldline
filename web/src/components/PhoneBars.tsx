@@ -3,10 +3,10 @@
 // and a big + floating bottom-right, where a thumb reaches. The sidebar is the same as on the Mac, as a drawer: ☰, or
 // drag it out from the left edge of the screen.
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { addDays, format, isSameDay, isSameMonth, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
+import { addDays, addMonths, format, isSameDay, isSameMonth, startOfDay, startOfMonth, startOfWeek } from 'date-fns';
 import { useStore } from '../data/store';
 import { useEventsIn } from '../data/useEvents';
-import { weekStart } from '../lib/dates';
+import { daysCovered, weekStart } from '../lib/dates';
 import { cls } from '../lib/format';
 import { ViewMenu } from './Toolbar';
 import { ZonePill } from './ZonePill';
@@ -36,13 +36,14 @@ function DayStrip({ month }: { month: boolean }) {
   const ws = weekStart();
   const first = month ? startOfWeek(startOfMonth(range.start), { weekStartsOn: ws }) : startOfWeek(range.start, { weekStartsOn: ws });
   const days = Array.from({ length: month ? 42 : 7 }, (_, k) => addDays(first, k));
-  const events = useEventsIn(days[0].getTime(), addDays(days[days.length - 1], 1).getTime());
+  const from = days[0].getTime(), to = addDays(days[days.length - 1], 1).getTime();
+  const events = useEventsIn(from, to);
   const busy = useMemo(() => {
     const visible = new Set(calendars.filter((c) => c.visible).map((c) => c.id));
     const set = new Set<number>();
-    for (const e of events) if (e.kind !== 'deadline' && e.kind !== 'task' && visible.has(e.calendarId)) set.add(startOfDay(e.start).getTime());
+    for (const e of events) if (e.kind !== 'deadline' && e.kind !== 'task' && visible.has(e.calendarId)) for (const d of daysCovered(e, from, to)) set.add(d);
     return set;
-  }, [events, calendars]);
+  }, [events, calendars, from, to]);
   const today = new Date();
   // swipe sideways: the week (or month) before / after
   const swipe = useRef<{ x: number; y: number } | null>(null);
@@ -55,7 +56,8 @@ function DayStrip({ month }: { month: boolean }) {
         swipe.current = null;
         if (!s) return;
         const dx = e.clientX - s.x, dy = e.clientY - s.y;
-        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) goTo(addDays(range.start, (dx < 0 ? 1 : -1) * (month ? 35 : 7)).getTime());
+        // (a month at a time by the calendar, not by 35 days: from Jan 26 that showed March, skipping February)
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) goTo((month ? addMonths(range.start, dx < 0 ? 1 : -1) : addDays(range.start, dx < 0 ? 7 : -7)).getTime());
       }}
     >
       <div className="pds-row pds-head">
@@ -110,12 +112,15 @@ export function PhoneTopBar() {
       </header>
     );
   const mid = new Date((range.start + range.end) / 2);
+  // ("December 2026" doesn't fit beside the buttons on most iPhones: the year is shown when it isn't this one, with
+  // the month cut short; and the month is cut short too when the ✈ pill needs the room, and September, the widest)
+  const thisYear = mid.getFullYear() === new Date().getFullYear();
   return (
     <header className="ptb">
       <div className="ptb-row">
         <SidebarButton />
         <button className={cls('ptb-title', 'ptb-month', month && 'open')} onClick={() => setPhoneMonth(!month)} aria-expanded={month} aria-label={month ? 'Hide the month' : 'Show the whole month'}>
-          {format(mid, 'MMMM')} <span>{format(mid, 'yyyy')}</span>
+          {format(mid, thisYear && !away && mid.getMonth() !== 8 ? 'MMMM' : 'MMM')}{!thisYear && <span>{format(mid, 'yyyy')}</span>}
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M4 6l4 4 4-4" /></svg>
         </button>
         <span className="ptb-gap" />

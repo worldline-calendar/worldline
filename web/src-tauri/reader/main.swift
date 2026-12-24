@@ -11,6 +11,7 @@
 //
 // stdin:  {"text": "...", "today": "Monday, November 23, 2026"}
 // stdout: {"available": true, "items": [{"kind": "event", "title": "...", "when": "...", ...}]}
+//         ("partial": true beside the items: the document was longer than what the model was shown)
 //         {"available": false, "reason": "..."}            (Apple Intelligence off, unsupported Mac, …)
 import Foundation
 import FoundationModels
@@ -18,7 +19,7 @@ import Vision
 
 struct Input: Decodable { let text: String; let today: String; var candidates: [String]? = nil }
 struct OutItem: Encodable { let kind, title, when, location, repeats: String }
-struct Output: Encodable { let available: Bool; var reason: String? = nil; var items: [OutItem] = []; var keep: [Bool]? = nil; var text: String? = nil }
+struct Output: Encodable { let available: Bool; var reason: String? = nil; var items: [OutItem] = []; var keep: [Bool]? = nil; var text: String? = nil; var partial: Bool? = nil }
 
 func emit(_ o: Output) {
   let data = try! JSONEncoder().encode(o)
@@ -59,16 +60,36 @@ let instructions = """
   """
 
 // The model's window is about 4,000 tokens: long documents are read a few paragraphs at a time.
-func chunks(_ text: String, size: Int = 5000) -> [String] {
-  if text.count <= size { return [text] }
+// BEGIN chunks
+/// `s` in pieces no longer than `size`, each with what joined it to the piece before: broken at the first kind of
+/// break in `seps` that makes them fit (paragraphs, then lines, then sentences), and cut only when there is none.
+func units(_ s: String, _ seps: ArraySlice<String>, _ size: Int) -> [(sep: String, text: String)] {
+  guard s.count > size else { return [("", s)] }
+  guard let sep = seps.first else {
+    var out: [(sep: String, text: String)] = []
+    var rest = Substring(s)
+    while !rest.isEmpty { out.append(("", String(rest.prefix(size)))); rest = rest.dropFirst(size) }
+    return out
+  }
+  var out: [(sep: String, text: String)] = []
+  for (i, part) in s.components(separatedBy: sep).enumerated() {
+    for (j, u) in units(part, seps.dropFirst(), size).enumerated() { out.append((j == 0 ? (i == 0 ? "" : sep) : u.sep, u.text)) }
+  }
+  return out
+}
+/// The text as pieces the model can take, and how many more there were than it reads (`most`). A page of a PDF comes
+/// as one long paragraph: it is broken at its lines, not cut to its first `size` characters (the bottom of a dense
+/// page was never read).
+func chunks(_ text: String, size: Int = 5000, most: Int = 8) -> (parts: [String], left: Int) {
+  if text.count <= size { return ([text], 0) }
   var out: [String] = [], cur = ""
-  for para in text.components(separatedBy: "\n\n") {
-    if cur.count + para.count > size, !cur.isEmpty { out.append(cur); cur = "" }
-    cur += (cur.isEmpty ? "" : "\n\n") + String(para.prefix(size))
+  for u in units(text, ["\n\n", "\n", ". "][...], size) {
+    if !cur.isEmpty, cur.count + u.sep.count + u.text.count > size { out.append(cur); cur = u.text } else { cur += (cur.isEmpty ? "" : u.sep) + u.text }
   }
   if !cur.isEmpty { out.append(cur) }
-  return Array(out.prefix(8))
+  return (Array(out.prefix(most)), max(0, out.count - most))
 }
+// END chunks
 
 /** "event | Dentist | Tuesday Dec 8 at 3pm | Bloor Dental |" → an item; anything else (chatter, NONE) is skipped. */
 func parseLine(_ line: String) -> OutItem? {
@@ -148,8 +169,11 @@ if let cands = input.candidates {
 }
 Task {
   var items: [OutItem] = []
+  // (`partial`: the document is longer than what is read here — the app says so; its own rules read all of it)
+  let (parts, left) = chunks(input.text)
+  let partial: Bool? = left > 0 ? true : nil
   do {
-    for part in chunks(input.text) {
+    for part in parts {
       // (a fresh session per piece: nothing carries over but the instructions)
       let session = LanguageModelSession(model: model, instructions: instructions)
       let prompt = "Today is \(input.today).\n\nThe text:\n\"\"\"\n\(part)\n\"\"\""
@@ -157,10 +181,10 @@ Task {
       // (a line said twice is a loop, not two things)
       for it in r.content.split(separator: "\n").compactMap({ parseLine(String($0)) }) where !items.contains(where: { $0.kind == it.kind && $0.title == it.title && $0.when == it.when }) { items.append(it) }
     }
-    emit(Output(available: true, items: items))
+    emit(Output(available: true, items: items, partial: partial))
   } catch let e as LanguageModelSession.GenerationError {
     // (a piece too long or a loop that ran out of room: keep what was read)
-    if case .exceededContextWindowSize = e, !items.isEmpty { emit(Output(available: true, items: items)) } else { emit(Output(available: false, reason: "\(e)")) }
+    if case .exceededContextWindowSize = e, !items.isEmpty { emit(Output(available: true, items: items, partial: true)) } else { emit(Output(available: false, reason: "\(e)")) }
   } catch {
     emit(Output(available: false, reason: "\(error)"))
   }

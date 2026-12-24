@@ -3666,10 +3666,10 @@
   ]
  },
  {
-  "input": "call Bart",
+  "input": "call Theo",
   "cat": "ambiguous",
   "kind": "task",
-  "title": "Call Bart",
+  "title": "Call Theo",
   "start": null,
   "end": null,
   "repeat": null,
@@ -3679,7 +3679,7 @@
   "alts": [
    {
     "kind": "event",
-    "title": "Call Bart",
+    "title": "Call Theo",
     "start": "2026-11-23 11:00",
     "end": "2026-11-23 12:00"
    }

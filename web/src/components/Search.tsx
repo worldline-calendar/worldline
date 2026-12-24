@@ -7,6 +7,7 @@ import { decodeEvent, occurrences } from '../lib/recurrence';
 import { dueOf } from '../lib/tasks';
 import type { CalEvent } from '../data/types';
 import { parseQuick } from '../lib/quickparse';
+import { fold } from '../lib/format';
 
 interface Hit {
   id: string;
@@ -16,11 +17,13 @@ interface Hit {
   color: string;
   where?: string;
   kind: 'event' | 'deadline' | 'task' | 'series' | 'date';
+  done?: boolean; // a finished task or deadline: shown ticked and struck through
 }
 
 const MAX = 60;
-const words = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
-const hay = (...xs: (string | undefined)[]) => xs.filter(Boolean).join(' \u0000 ').toLowerCase();
+// (accents folded on both sides: "cafe" finds "Café", "zurich" finds "Zürich")
+const words = (q: string) => fold(q).split(/\s+/).filter(Boolean);
+const hay = (...xs: (string | undefined)[]) => fold(xs.filter(Boolean).join(' \u0000 '));
 
 export function Search() {
   const close = () => useStore.getState().setSearch(false);
@@ -51,11 +54,12 @@ export function Search() {
         kind = 'series';
         ev = occurrences(raw, now, now + 400 * 86_400_000)[0] ?? occurrences(raw, now - 400 * 86_400_000, now).at(-1) ?? ev;
       }
-      out.push({ id: ev.id, title: raw.title || 'New Event', when: ev.start, allDay: ev.allDay, color: color.get(raw.calendarId) ?? 'var(--text-3)', where: raw.location, kind });
+      out.push({ id: ev.id, title: raw.title || 'New Event', when: ev.start, allDay: ev.allDay, color: color.get(raw.calendarId) ?? 'var(--text-3)', where: raw.location, kind, done: kind !== 'series' && !!ev.done });
     }
     for (const t of tasks) {
-      if (!ws.every((w) => t.title.toLowerCase().includes(w))) continue;
-      out.push({ id: t.id, title: t.title, when: dueOf(t), allDay: true, color: 'var(--ok)', kind: 'task' });
+      const h = fold(t.title);
+      if (!ws.every((w) => h.includes(w))) continue;
+      out.push({ id: t.id, title: t.title, when: dueOf(t), allDay: true, color: 'var(--ok)', kind: 'task', done: !!t.done });
     }
     const up = out.filter((h) => h.when === undefined || h.when >= now - 3_600_000).sort((a, b) => (a.when ?? Infinity) - (b.when ?? Infinity));
     const past = out.filter((h) => h.when !== undefined && h.when < now - 3_600_000).sort((a, b) => b.when! - a.when!);
@@ -106,7 +110,7 @@ export function Search() {
               <div key={h.kind + h.id}>
                 {i === firstPast && <div className="sr-sep">Past</div>}
                 <button
-                  className={'sr-hit' + (i === active ? ' on' : '')}
+                  className={'sr-hit' + (i === active ? ' on' : '') + (h.done ? ' done' : '')}
                   role="option"
                   aria-selected={i === active}
                   style={{ '--c': h.color } as CSSProperties}
@@ -114,7 +118,7 @@ export function Search() {
                   onClick={() => open(h)}
                 >
                   <span className={h.kind === 'task' ? 'sr-check' : h.kind === 'date' ? 'sr-go' : 'sr-dot'} />
-                  <span className="sr-title">{h.kind === 'deadline' ? '⚑ ' : ''}{h.title}</span>
+                  <span className="sr-title" title={h.done ? 'Done' : undefined}>{h.kind === 'deadline' ? '⚑ ' : ''}{h.title}</span>
                   {h.where && <span className="sr-where">{h.where}</span>}
                   {h.kind !== 'date' && <span className="sr-when">
                     {h.kind === 'series' && <span className="sr-rep" title="Repeats — showing the next one">↻ </span>}

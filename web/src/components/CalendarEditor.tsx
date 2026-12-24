@@ -53,7 +53,8 @@ export function CalendarEditor({ id, onClose, mode: startMode = 'new' }: { id: s
   const subscribe = () => {
     if (!/^(https?|webcals?):\/\//i.test(url.trim())) return;
     subscribeCalendar(url, name, color);
-    showToast('Subscribed — its events will appear in a moment', false);
+    const open = useStore.getState().links.filter((l) => !l.closed).length;
+    showToast(`Subscribed — its events will appear in a moment${open ? `. They don’t block time on your ${open === 1 ? 'open booking link' : `${open} open booking links`}; tick the calendar in a link’s editor if they should` : ''}`, false);
     onClose();
   };
   const importFile = async (f: File) => {
@@ -83,7 +84,7 @@ export function CalendarEditor({ id, onClose, mode: startMode = 'new' }: { id: s
   return (
     <Portal>
     <div className="ce-scrim" onMouseDown={onClose}>
-      <div className="ce" onMouseDown={(e) => e.stopPropagation()} style={{ '--c': color } as CSSProperties}>
+      <div className="ce" role="dialog" aria-modal="true" aria-label="Calendar" onMouseDown={(e) => e.stopPropagation()} style={{ '--c': color } as CSSProperties}>
         <div className="ce-head">
           <span className="ce-dot" />
           <span className="ce-title">{existing ? (existing.url ? 'Subscribed calendar' : 'Edit calendar') : 'Add a calendar'}</span>

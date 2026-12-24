@@ -102,6 +102,12 @@ export interface Item {
   blockedBy?: string; // waits on this (unticked) to-do above it
   path: number[]; // where it is in its document
 }
+/** "@Name" in a to-do: it waits on that person. Only at the start of a word — the "@astro" of "sam@astro.example.ca"
+ *  is an address, not a person (the to-do showed as "waiting on astro"). One pattern, for the board and the editor. */
+export const WHO = /(?<![\w.@+-])@(\w+)/g;
+export const whoOf = (text: string) => [...text.matchAll(WHO)][0]?.[1];
+/** A to-do's text without its "@Name" (spaces closed up: "Send data @James by friday" → "Send data by friday"). */
+export const sansWho = (text: string) => text.replace(WHO, '').replace(/\s+/g, ' ').trim();
 /** Every to-do in a document, in order. */
 export function itemsIn(doc: DocNode | undefined): Item[] {
   const out: Item[] = [];
@@ -111,8 +117,8 @@ export function itemsIn(doc: DocNode | undefined): Item[] {
       if (c.type === 'taskItem') {
         const raw = ownText(c);
         const done = !!c.attrs?.checked;
-        out.push({ text: raw.replace(/@\w+/g, '').replace(/\s+/g, ' ').trim(), raw, done, who: raw.match(/@(\w+)/)?.[1], blockedBy: open, path: p });
-        walk(c, p, done ? open : raw.replace(/@\w+/g, '').trim());
+        out.push({ text: sansWho(raw), raw, done, who: whoOf(raw), blockedBy: open, path: p });
+        walk(c, p, done ? open : sansWho(raw)); // (the same text as the item's own: "then 2 more" finds it)
       } else walk(c, p, open);
     });
   };

@@ -9,6 +9,7 @@ const kv = new Map<string, string>();
 const cal = { id: 'IC-HOME', title: 'Home', color: '#ff2d55', account: 'iCloud', writable: true };
 let mac: MacEvent[] = [];
 let nextId = 1;
+let detaches = false; // the Calendar app renames a changed occurrence (a test below turns it on)
 const invoke = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
   switch (cmd) {
     case 'db_get': return kv.get(String(a.key)) ?? null;
@@ -21,6 +22,13 @@ const invoke = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
       const s = a.event as MacSave;
       const body = { calendar: s.calendar, title: s.title, start: s.start, end: s.end, all_day: s.all_day, location: s.location ?? null, notes: s.notes ?? null, url: s.url ?? null };
       if (s.ext) {
+        // (as the real one does — src-tauri's self-test: a changed occurrence of a series gets an identifier of its own)
+        const one = mac.find((e) => e.ext === s.ext && e.recurring && e.occ === s.occ);
+        if (one && detaches) {
+          const ext = `DET-${nextId++}`;
+          mac = mac.map((e) => (e === one ? { ...e, ...body, ext } : e));
+          return ext;
+        }
         mac = mac.map((e) => (e.ext === s.ext ? { ...e, ...body } : e));
         return s.ext;
       }
@@ -123,5 +131,128 @@ describe('a calendar on this Mac, in Worldline', () => {
     await settle();
     expect(titles()).toEqual([]);
     expect(macTitles()).toEqual(before);
+  });
+});
+
+// The cases that could lose events in the real calendar (code review, v0.20.11).
+describe('nothing in the Calendar app is lost', () => {
+  const prints = () => Object.values(useStore.getState().macKnown).filter((v) => v.startsWith('[')); // (what events looked like when last agreed)
+  const here = (title: string) => useStore.getState().events.filter((e) => e.calendarId === 'mac:IC-HOME' && e.title === title);
+  it('a calendar with a few events, hidden and shown again: every event is still in the Calendar app', async () => {
+    mac = [ev('S1', 'Flight home', 1), ev('S2', 'Hotel', 2), ev('S3', 'Talk', 3)];
+    invoke.mockClear();
+    await mc.showMacCalendar(cal, true);
+    await settle();
+    expect(titles()).toEqual(['Flight home', 'Hotel', 'Talk']);
+    await mc.showMacCalendar(cal, false);
+    expect(prints()).toEqual([]); // (what they looked like is forgotten with the calendar)
+    await mc.showMacCalendar(cal, true);
+    await settle();
+    expect(macTitles()).toEqual(['Flight home', 'Hotel', 'Talk']);
+    expect(titles()).toEqual(['Flight home', 'Hotel', 'Talk']);
+    expect(invoke.mock.calls.filter(([c]) => c === 'ek_delete')).toHaveLength(0);
+  });
+  it('another device stopped showing it (the change arrives through sync): forgotten here too', async () => {
+    const s = useStore.getState();
+    expect(prints()).toHaveLength(3);
+    s.applySynced({ calendars: s.calendars.filter((c) => c.id !== 'mac:IC-HOME'), events: s.events.filter((e) => e.calendarId !== 'mac:IC-HOME') });
+    expect(prints()).toEqual([]);
+    await mc.showMacCalendar(cal, true);
+    await settle();
+    expect(macTitles()).toEqual(['Flight home', 'Hotel', 'Talk']);
+  });
+  it('a delete, sent to the Calendar app, then undone: the event is made again there', async () => {
+    useStore.getState().deleteEvent(here('Talk')[0].id);
+    await settle();
+    expect(macTitles()).toEqual(['Flight home', 'Hotel']);
+    useStore.getState().undo();
+    expect(here('Talk')).toHaveLength(1);
+    await settle();
+    await settle();
+    expect(macTitles()).toEqual(['Flight home', 'Hotel', 'Talk']);
+    expect(here('Talk')).toHaveLength(1);
+  });
+  it('an event deleted in the Calendar app still leaves Worldline', async () => {
+    mac = mac.filter((x) => x.title !== 'Hotel');
+    await settle();
+    expect(titles()).toEqual(['Flight home', 'Talk']);
+  });
+  it('only a reminder changed here: written into the Calendar app’s event', async () => {
+    invoke.mockClear();
+    useStore.getState().updateEvent(here('Talk')[0].id, { alert: 30 });
+    await settle();
+    const saves = invoke.mock.calls.filter(([c]) => c === 'ek_save').map(([, a]) => (a as { event: MacSave }).event);
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ title: 'Talk', alarms: [30] });
+    invoke.mockClear();
+    await settle(); // (and only once)
+    expect(invoke.mock.calls.filter(([c]) => c === 'ek_save')).toHaveLength(0);
+  });
+  it('more edits than one round sends: the rest go the next round (none is undone)', async () => {
+    mac = Array.from({ length: 40 }, (_, i) => ev(`B${i}`, `Paper ${i}`, 1 + (i % 20)));
+    await settle();
+    useStore.setState((s) => ({ events: s.events.map((e) => (e.title.startsWith('Paper') ? { ...e, title: `${e.title} (read)` } : e)) }));
+    await settle();
+    expect(mac.filter((x) => x.title.endsWith('(read)'))).toHaveLength(25);
+    await settle();
+    await settle();
+    expect(mac.filter((x) => x.title.endsWith('(read)'))).toHaveLength(40);
+    expect(titles().filter((x) => x.endsWith('(read)'))).toHaveLength(40);
+  });
+  it('a repeat set here on one of the Mac’s events: it becomes a repeating event there (not a single one, edited in place)', async () => {
+    mac = [ev('W1', 'Journal club', 2)];
+    await settle();
+    useStore.getState().updateEvent(here('Journal club')[0].id, { recurrence: { freq: 'weekly', interval: 1 } });
+    expect(useStore.getState().events.find((e) => e.title === 'Journal club')?.ext).toBeUndefined();
+    await settle();
+    await settle();
+    expect(mac.filter((x) => x.title === 'Journal club')).toHaveLength(1);
+    expect(mac.find((x) => x.title === 'Journal club')).toMatchObject({ recurring: true });
+    expect(mac.find((x) => x.title === 'Journal club')!.ext).toMatch(/^NEW-/);
+  });
+  it('a series made here with a skipped week and a moved one: both are carried to the Calendar app', async () => {
+    mac = [];
+    await settle();
+    const st = useStore.getState();
+    const id = st.createEvent({ calendarId: 'mac:IC-HOME', title: 'Reading group', start: t(1, 15), end: t(1, 16), allDay: false, recurrence: { freq: 'weekly', interval: 1 } });
+    const { expand } = await import('../lib/recurrence');
+    const occs = expand(useStore.getState().events, t(0, 0), t(40, 0)).filter((e) => e.seriesId === id);
+    st.deleteEvent(occs[1].id);
+    useStore.getState().updateEvent(occs[2].id, { title: 'Reading group (room 5)' });
+    invoke.mockClear();
+    await settle();
+    const calls = invoke.mock.calls.map(([c, a]) => [c, a] as [string, Record<string, unknown>]);
+    const made = calls.findIndex(([c, a]) => c === 'ek_save' && !!(a.event as MacSave).rule);
+    expect(made).toBeGreaterThanOrEqual(0);
+    expect(calls.some(([c, a]) => c === 'ek_delete' && a.occ === occs[1].start)).toBe(true);
+    expect(calls.some(([c, a]) => c === 'ek_save' && (a.event as MacSave).occ === occs[2].start && (a.event as MacSave).title === 'Reading group (room 5)')).toBe(true);
+  });
+  it('one occurrence of the Mac’s series changed here: the Calendar app renames it, and it stays the same event here (reminder and all)', async () => {
+    const occ = (d: number): MacEvent => ({ ...ev('SER', 'Group meeting', d), recurring: true });
+    mac = [occ(2), occ(9), occ(16)];
+    await settle();
+    const mine = () => useStore.getState().events.filter((e) => e.calendarId === 'mac:IC-HOME' && e.title.startsWith('Group meeting'));
+    expect(mine()).toHaveLength(3);
+    const second = mine().find((e) => e.start === t(9, 10))!;
+    detaches = true;
+    try {
+      useStore.getState().updateEvent(second.id, { title: 'Group meeting (room 1210)', alert: 30, travelMin: 20 });
+      await settle();
+      const renamed = mac.find((x) => x.title === 'Group meeting (room 1210)')!;
+      expect(renamed.ext).toMatch(/^DET-/); // (the fake Calendar app did what the real one does)
+      await settle();
+      await settle();
+      const after = mine();
+      expect(after).toHaveLength(3);
+      // the very same event — not a copy under a new id, with the reminder and travel time gone
+      expect(after.find((e) => e.id === second.id)).toMatchObject({ title: 'Group meeting (room 1210)', alert: 30, travelMin: 20, ext: { id: renamed.ext, occ: t(9, 10) } });
+      expect(mac).toHaveLength(3);
+      // …and round after round nothing more is sent
+      invoke.mockClear();
+      await settle();
+      expect(invoke.mock.calls.filter(([c]) => c === 'ek_save' || c === 'ek_delete')).toHaveLength(0);
+    } finally {
+      detaches = false;
+    }
   });
 });

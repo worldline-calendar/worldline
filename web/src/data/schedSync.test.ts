@@ -301,3 +301,25 @@ describe('a link deleted or re-addressed while offline (M9)', () => {
     engine.stop();
   });
 });
+
+describe('a relay that stays down', () => {
+  it('is asked again after 10 minutes, then 30, then every 2 hours — not every 10 minutes for as long as it’s down', async () => {
+    const st = useStore.getState();
+    const id = st.createLink('book');
+    const days = [14, 15].map((d) => epochDay(2026, 9, d));
+    st.updateLink(id, { title: 'Retry test', days, firstDay: days[0], lastDay: days[1], singleUse: false, timeZone: TZ });
+    let at = now, subs = 0;
+    const flaky = { ...net, subscribe: (...a: Parameters<typeof net.subscribe>) => (subs++, net.subscribe(...a)), health: () => [{ url: 'wss://a', ok: true }, { url: 'wss://b', ok: false }] };
+    const engine = startScheduleSync(flaky, () => at);
+    await engine.tick();
+    const asked: number[] = [];
+    for (let min = 5; min <= 360; min += 5) {
+      at = now + min * 60_000;
+      const before = subs;
+      await engine.tick();
+      if (subs > before) asked.push(min);
+    }
+    engine.stop();
+    expect(asked).toEqual([15, 50, 175, 300]);
+  });
+});

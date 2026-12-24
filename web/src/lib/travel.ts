@@ -1,7 +1,7 @@
 // Travel that isn't a flight (lib/flights.ts has those): trains, buses and ferries (rides, read there too), and the two
 // kinds of booking that are a pair of moments rather than a trip: a hotel (check in, check out) and a rental car (pick
 // up, return). Each moment is its own short event, marked with what it is so it gets its icon.
-import { citiesIn } from './airports';
+import { zonesOfCity } from './airports';
 import { dateIn, minutesOf, TIME } from './flights';
 import { instantOf } from './zone';
 
@@ -39,9 +39,22 @@ function at(ls: string[], label: RegExp, now: Date, fallbackMin: number | null, 
 
 /** The zone of the first city named near a line (a hotel's address, a rental desk's airport), if this app knows it. */
 const zoneNear = (ls: string[], i: number) => {
-  for (const l of ls.slice(Math.max(0, i), i + 6)) { const c = citiesIn(l)[0]; if (c) return c.airport.zone; }
+  for (const l of ls.slice(Math.max(0, i), i + 6)) {
+    const zones = zonesOfCity(l);
+    if (!zones.length) continue;
+    // (cities share names: the province or country on the same line says which — "London, Ontario" is not England's)
+    const said = REGION.find(([re, z]) => re.test(l) && zones.some((x) => z.test(x)));
+    return (said && zones.find((x) => said[1].test(x))) ?? zones[0];
+  }
   return undefined;
 };
+const REGION: [RegExp, RegExp][] = [
+  [/\b(?:Ontario|Canada)\b|,\s*ON\b/, /^America\/(?:Toronto|Winnipeg|Halifax|Edmonton|Vancouver|Regina|St_Johns|Whitehorse)$/],
+  [/\b(?:Spain|España|Espana)\b/, /^Europe\/Madrid$/],
+  [/\b(?:Argentina)\b/, /^America\/Argentina\//],
+  [/\b(?:Jamaica)\b/, /^America\/Jamaica$/],
+  [/\b(?:England|United Kingdom|UK)\b/, /^Europe\/London$/],
+];
 
 // ---------------------------------------------------------------- a hotel booking
 const HOTEL_DOC = /\b(?:hotel|inn|resort|hostel|motel|suites?|lodge|airbnb|booking\.com|expedia|hotels\.com|marriott|hilton|hyatt|ihg|holiday inn|best western|accor|novotel|ibis|your stay|guest ?house|b&b)\b/i;

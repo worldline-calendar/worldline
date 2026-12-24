@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { format as fmtLocal } from 'date-fns';
 import { TZDate } from '@date-fns/tz';
-import { bestTimes, guestDays, heat, icsFor, isFinished, meetingAt, newLink, publicView, stillOpen, type BookingLink } from './booking';
+import { bestTimes, guestDays, heat, icsFor, isFinished, meetingAt, newLink, pollNames, publicView, stillOpen, type BookingLink } from './booking';
 import { epochDay, fromEpochDay, instantOf } from './zone';
 import type { CalEvent } from '../data/types';
 
@@ -152,5 +152,36 @@ describe('the guest’s side', () => {
     expect(slots.map((s) => format(s, 'HH:mm'))).toEqual(['00:00', '00:30', '01:00', '01:30', '03:00', '03:30', '04:00', '04:30', '05:00', '05:30']);
     const poll = publicView(base({ mode: 'poll', days: [mar8], firstDay: mar8, lastDay: mar8, windowStart: 0, windowEnd: 6 * 60 }), [], instantOf(2026, 2, 1, 0, TZ));
     expect(new Set(poll.days[0].cells).size).toBe(poll.days[0].cells!.length);
+  });
+});
+
+describe('all-day events and a link (third inspection)', () => {
+  // (an all-day event is kept as this device's midnights: Thu Oct 8 – Sat Oct 10, "Conference (away)")
+  const away: CalEvent = { id: 'conf', calendarId: 'research', title: 'Conference (away)', start: new Date(2026, 9, 8).getTime(), end: new Date(2026, 9, 10).getTime(), allDay: true };
+  const daysOffered = (link: BookingLink) => publicView(link, [away], NOW).days.filter((d) => d.slots.length).map((d) => format(d.slots[0], 'EEE MMM d'));
+  it('off (as before): an all-day event blocks nothing', () => {
+    expect(daysOffered(base())).toEqual(['Thu Oct 8', 'Fri Oct 9', 'Mon Oct 12', 'Tue Oct 13', 'Wed Oct 14']);
+  });
+  it('"All-day events block the whole day": its days offer no times, the others all of theirs', () => {
+    expect(daysOffered(base({ allDayBusy: true }))).toEqual(['Mon Oct 12', 'Tue Oct 13', 'Wed Oct 14']);
+    const mon = publicView(base({ allDayBusy: true }), [away], NOW).days.find((d) => d.slots.length)!;
+    expect(mon.slots).toHaveLength(publicView(base(), [], NOW).days[2].slots.length);
+  });
+  it('only in the calendars that count, and never a deadline', () => {
+    expect(daysOffered(base({ allDayBusy: true, blockingCalendars: ['personal'] }))).toHaveLength(5);
+    const due: CalEvent = { ...away, kind: 'deadline' };
+    expect(publicView(base({ allDayBusy: true }), [due], NOW).days.filter((d) => d.slots.length)).toHaveLength(5);
+  });
+});
+
+describe('two guests with one name (third inspection)', () => {
+  it('the name lists use the grid’s labels: only the Alex who is free is listed as free', () => {
+    const answers = [{ name: 'Alex', cells: [100] }, { name: 'Alex', cells: [200] }, { name: 'Sam', cells: [100, 200] }];
+    const names = pollNames(answers);
+    expect(names).toEqual(['Alex', 'Alex (2)', 'Sam']);
+    const h = heat(answers);
+    expect(names.filter((n) => h.get(100)!.includes(n))).toEqual(['Alex', 'Sam']);
+    expect(names.filter((n) => !h.get(100)!.includes(n))).toEqual(['Alex (2)']);
+    expect(names.filter((n) => !h.get(200)!.includes(n))).toEqual(['Alex']);
   });
 });

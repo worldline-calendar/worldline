@@ -148,5 +148,11 @@ export function looksLikeCode(text: string): boolean {
   if (lines.length < 2) return false;
   if (lines.some((l) => /^\s*([-*+] |\d+\. |\[[ x]?\] |\*\*)/.test(l) && !/^\s*\*\*\w+\*\*\s*=/.test(l))) return false;
   const code = /^(\s{2,}|\t)\S|^(\$|>>>|\.\.\.|%|In \[\d+\]:) |^(def|class|import|from \S+ import|return|for|while|if|elif|else|try|except|with|print|lambda|async|await|const|let|var|function|#include|#!|int|void|double|float|module|subroutine|program|end|use|fn|pub|struct|impl|SELECT|INSERT|UPDATE)\b|^(cd|ls|git|conda|pip|python3?|sbatch|squeue|scancel|srun|ssh|scp|rsync|mkdir|rm|cp|mv|cat|grep|export|source|module|make|cmake|npm|brew|tar|chmod|echo|sudo|tmux|nvidia-smi|mpirun|module) |[;{}]\s*$|\)\s*:\s*$|^\s*[\w.[\]]+\s*[+\-*/%]?=\s*\S|^\s*#\s*\w/;
-  return lines.filter((l) => code.test(l)).length / lines.length >= 0.6;
+  if (lines.filter((l) => code.test(l)).length / lines.length < 0.6) return false;
+  // A heading written with "#" and a sentence with "=" in it are notes too ("# Meeting notes", "Total = 40 hours"):
+  // those two signs count only beside one that is code's alone — a keyword, a prompt, an indent, a bracket, or an
+  // assignment whose right side is written as code (a call, a string, a list, arithmetic on names).
+  const soft = /^\s*[\w.[\]]+\s*[+\-*/%]?=\s*\S|^\s*#\s*\w/;
+  const codeValue = /=\s*(?:.*[()[\]{}"'`].*|[\w.]+(?:\s*[-+*/%]\s*[\w.]+)+|[A-Za-z_][\w]*\.[\w.]+)\s*;?\s*$/;
+  return lines.some((l) => code.test(l) && (!soft.test(l) || (!/^\s*#/.test(l) && codeValue.test(l))));
 }

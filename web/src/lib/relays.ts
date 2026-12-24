@@ -58,6 +58,28 @@ export async function loadRelayList(url: string, cacheKey = 'wl-relays'): Promis
   }
 }
 
+/**
+ * A relay's own copy of a subscription's filter. The relay library moves a filter's `since` to the newest message that
+ * relay sent whenever it reconnects — on the one object every relay shared, so a single relay sending one message
+ * dated in the future stopped the subscription on all of them (and a message from a device whose clock runs behind
+ * was never fetched). Here each relay has its own, and `since` only ever moves to a day before now at most.
+ */
+export function relayFilter(filter: Filter, nowSec = () => Math.floor(Date.now() / 1000)): Filter {
+  const f = { ...filter };
+  let since = filter.since;
+  Object.defineProperty(f, 'since', {
+    enumerable: true,
+    configurable: true,
+    get: () => since,
+    set: (v: number | undefined) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return;
+      const capped = Math.min(v, nowSec()) - 86_400;
+      if (capped > (since ?? 0)) since = capped;
+    },
+  });
+  return f;
+}
+
 export function relayTransport(relays = RELAYS): Transport {
   const pool = new SimplePool({ enablePing: true, enableReconnect: true });
   return {
@@ -73,7 +95,7 @@ export function relayTransport(relays = RELAYS): Transport {
     send: (ev) => Promise.any(pool.publish(relays, ev, { maxWait: 8000 })).then(() => true, () => false),
     query: (filter) => pool.querySync(relays, filter, { maxWait: 7000 }),
     subscribe: (filter, onEvent, onStored) => {
-      const sub = pool.subscribeMany(relays, filter, {
+      const sub = pool.subscribeMap(relays.map((url) => ({ url, filter: relayFilter(filter) })), {
         onevent: onEvent,
         // (the pool also reports "done" when every relay failed: only count it when one is connected)
         oneose: () => [...pool.listConnectionStatus().values()].some(Boolean) && onStored?.(),

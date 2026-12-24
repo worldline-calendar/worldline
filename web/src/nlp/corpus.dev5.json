@@ -12,10 +12,10 @@
   "cal": null
  },
  {
-  "input": "call w/ Bart 9am",
+  "input": "call w/ Theo 9am",
   "cat": "simple-time",
   "kind": "event",
-  "title": "Call w/ Bart",
+  "title": "Call w/ Theo",
   "start": "2026-11-24 09:00",
   "end": "2026-11-24 10:00",
   "repeat": null,
@@ -3462,10 +3462,10 @@
   "cal": null
  },
  {
-  "input": "email Bart",
+  "input": "email Theo",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart",
+  "title": "Email Theo",
   "start": null,
   "end": null,
   "repeat": null,
@@ -5245,10 +5245,10 @@
   ]
  },
  {
-  "input": "call Bart at 1",
+  "input": "call Theo at 1",
   "cat": "ambiguous",
   "kind": "event",
-  "title": "Call Bart",
+  "title": "Call Theo",
   "start": "2026-11-23 13:00",
   "end": "2026-11-23 14:00",
   "repeat": null,

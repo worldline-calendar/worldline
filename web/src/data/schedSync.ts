@@ -13,7 +13,7 @@ import { useStore } from './store';
 import { sideStore } from './persist';
 import { expand } from '../lib/recurrence';
 import { isFinished, linkSpan, publicView, type BookingLink } from '../lib/booking';
-import { KIND, derive, publishedDecisions, mergeResponses, nextCreatedAt, openGuestMsg, planBookings, refOf, sealAvail, type Decision, type Decoded } from '../lib/schedwire';
+import { KIND, MAX_BATCH, derive, publishedDecisions, mergeResponses, nextCreatedAt, openGuestMsg, planBookings, refOf, sealAvail, type Decision, type Decoded } from '../lib/schedwire';
 import { RELAYS, loadRelayList, relayTransport, type Transport } from '../lib/relays';
 import { fmtWhen } from '../lib/format';
 
@@ -23,6 +23,9 @@ const fmt = fmtWhen;
 
 /** Links that are still taking bookings / answers (a finished one's last state is already out there). */
 const live = (l: BookingLink, now: number) => !!l.nostr && !isFinished(l, now);
+/** Links whose guests are still listened to: the open ones, and each for two days after its last day. */
+const listening = (l: BookingLink, now: number) => !!l.nostr && !isFinished(l, now - 2 * 86_400_000);
+const RETRY_AFTER = [10, 30, 120].map((min) => min * 60_000); // asking a relay that was down again
 
 export function startScheduleSync(t: Transport = relayTransport(), clock = () => Date.now()) {
   const st = useStore.getState;
@@ -47,6 +50,8 @@ export function startScheduleSync(t: Transport = relayTransport(), clock = () =>
   let subKey = '';
   let tickTimer = 0;
   let processTimer = 0;
+  let burstAt = 0; // when the first message not yet handled arrived
+  let lastRetry = 0, retries = 0, downBefore = '';
   let stopped = false;
 
   const viewOf = (l: BookingLink, now: number) => {
@@ -99,7 +104,23 @@ export function startScheduleSync(t: Transport = relayTransport(), clock = () =>
     const now = clock();
     for (const l of st().links) if (!l.nostr && !isFinished(l, now)) st().ensureLinkKeys(l.id);
     const links = st().links.filter((l) => live(l, now));
-    resubscribe(links);
+    // (requests are still collected for two days after a link's last day: one made for that day while this Mac was off
+    // is otherwise never heard of. And a relay that couldn't be reached when subscribing is asked again.)
+    // Less and less often while the same relays stay down — after 10 min, then 30, then every 2 h: with seven public
+    // relays one being down is the usual state, and asking again means asking all of them for everything again.
+    const down = (t.health?.() ?? []).filter((h) => !h.ok).map((h) => h.url).sort().join(',');
+    if (down !== downBefore || !lastRetry) {
+      // (a relay newly down, or the first look: the wait starts over, from now)
+      downBefore = down;
+      retries = 0;
+      lastRetry = now;
+    }
+    const retry = !!down && now - lastRetry > RETRY_AFTER[Math.min(retries, RETRY_AFTER.length - 1)];
+    if (retry) {
+      lastRetry = now;
+      retries++;
+    }
+    resubscribe(st().links.filter((l) => listening(l, now)), retry);
     await Promise.all([...links.map((l) => publish(l, l.nostr!).catch(() => undefined)), sendGone()]);
   }
   const soon = (ms = 1500) => {
@@ -128,22 +149,29 @@ export function startScheduleSync(t: Transport = relayTransport(), clock = () =>
       if (cur && (cur.at > d.at || (cur.at === d.at && cur.id <= d.id))) return;
       box.set(d.pk, d);
       inbox.set(l.id, box);
+      // a burst (stored events on startup) is handled together — but answered within 3 s of its first message however
+      // many keep arriving (anyone holding a link could otherwise put off every link's answers by sending steadily)
+      const t0 = clock();
+      burstAt ||= t0;
       clearTimeout(processTimer);
-      processTimer = window.setTimeout(process, 600); // a burst (stored events on startup) is handled together
+      processTimer = window.setTimeout(process, Math.max(0, Math.min(600, burstAt + 3000 - t0)));
     }, () => (stored = true));
   }
 
   function process() {
     const now = clock();
+    burstAt = 0;
+    let more = false;
     for (const [id, box] of inbox) {
       const l = st().links.find((x) => x.id === id);
-      if (!l || !live(l, now)) continue;
+      if (!l || !listening(l, now)) continue;
       const msgs = [...box.values()];
       const { from, to } = linkSpan(l);
       if (l.mode === 'book') {
         const known = { ...l, decisions: { ...answered.get(l.id), ...l.decisions } };
         const { accepts, decisions } = planBookings(known, expand(st().events, from - 86_400_000, to + 86_400_000), msgs, now);
         if (!Object.keys(decisions).length) continue;
+        if (Object.keys(decisions).length >= MAX_BATCH) more = true; // (a batch is at most that many: the rest next)
         answered.set(l.id, { ...answered.get(l.id), ...decisions });
         const ids = st().applyRemoteBookings(l.id, accepts, decisions);
         accepts.forEach((a, i) => {
@@ -164,6 +192,10 @@ export function startScheduleSync(t: Transport = relayTransport(), clock = () =>
       st().showToast(notices.length === 1 ? notices[0] : `${notices[0]} · and ${notices.length - 1} more`, false, toastEvent);
       notices.length = 0;
       toastEvent = undefined;
+    }
+    if (more && !stopped) {
+      clearTimeout(processTimer);
+      processTimer = window.setTimeout(process, 50);
     }
   }
 
@@ -186,7 +218,7 @@ export function startScheduleSync(t: Transport = relayTransport(), clock = () =>
   // Woken up / back online: sockets may have died while asleep — reconnect and catch up.
   const wake = () => {
     if (stopped) return;
-    resubscribe(st().links.filter((l) => live(l, clock())), true);
+    resubscribe(st().links.filter((l) => listening(l, clock())), true);
     soon(500);
   };
   const minute = window.setInterval(() => void tick(), 60_000); // time passing: slots in the past drop off; heartbeat

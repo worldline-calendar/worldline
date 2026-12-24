@@ -41,7 +41,8 @@ const CACHE = 'worldline-${version}';
 const FILES = ${JSON.stringify(['./', ...list])};
 const FRESH = ['relays.json']; // asked for fresh each time (kept for offline): the relay list changes between releases
 // (each copy notes when it was installed on this phone, to tell the newest older one)
-self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES).then(() => c.put('./__installed', new Response(String(Date.now()))))).then(() => self.skipWaiting())));
+// (fetched past the browser's own cache: a page it still held from the last release would be kept beside this release's files)
+self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))).then(() => c.put('./__installed', new Response(String(Date.now()))))).then(() => self.skipWaiting())));
 // The previous version's files stay one round, so a page still open from before can load its lazily loaded parts.
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then(async (ks) => {
   const others = ks.filter((k) => k.startsWith('worldline-') && k !== CACHE);
@@ -54,7 +55,9 @@ const network = (req, ms) => new Promise((ok, fail) => {
   const t = setTimeout(() => fail(new Error('slow')), ms);
   fetch(req).then((res) => (clearTimeout(t), res.ok || res.type === 'opaqueredirect' ? ok(res) : fail(new Error(String(res.status)))), (err) => (clearTimeout(t), fail(err)));
 });
-const kept = (req) => caches.match(req, { ignoreVary: true });
+// This release's copy first, then the previous one's (a page still open from before, loading one of its own parts).
+// Asked of all the kept copies at once, the oldest answered first: offline, the app opened as the previous release.
+const kept = (req) => caches.open(CACHE).then((c) => c.match(req, { ignoreVary: true })).then((hit) => hit || caches.match(req, { ignoreVary: true }));
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);

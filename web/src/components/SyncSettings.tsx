@@ -39,8 +39,14 @@ export function SyncSettings() {
 
   const turnOn = async () => {
     setBusy(true);
-    setSecret(await createSync());
-    setBusy(false);
+    // (if it fails — no room to save the key, the keychain refused — the button comes back, with why)
+    try {
+      setSecret(await createSync());
+    } catch (e) {
+      useStore.getState().showToast(`Sync couldn’t be turned on: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
   const turnOff = async () => {
     if (!(await ask({ title: 'Stop syncing on this device?', body: 'Its data stays here, and your other devices carry on syncing with each other. You can join again with the pairing code.', confirm: 'Stop syncing' }))) return;
@@ -122,7 +128,11 @@ function Join({ onClose }: { onClose: () => void }) {
     const secret = parsePairingCode(raw);
     if (!secret) return setErr('That isn’t a Worldline pairing code (it starts with “wlsync1:”).');
     if (!(await ask({ title: 'Join your synced calendar?', body: `This ${here()}’s own calendars, tasks, habits and projects are replaced by the ones from your other devices. (Settings → Data & Backups can save a backup first.)`, confirm: 'Join' }))) return;
-    await joinSync(secret);
+    try {
+      await joinSync(secret);
+    } catch (e) {
+      return setErr(`Joining didn’t work: ${e instanceof Error ? e.message : String(e)}`);
+    }
     onClose();
   };
 
@@ -133,8 +143,11 @@ function Join({ onClose }: { onClose: () => void }) {
     let done = false;
     const canvas = document.createElement('canvas');
     void navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then((s) => {
+      // Cancelled (or the box closed) while the permission question was still up: the clean-up below has already run,
+      // so the camera is switched off here — it stayed on, with its light, until the page was reloaded.
+      const v = video.current;
+      if (done || !v) return s.getTracks().forEach((tr) => tr.stop());
       stream = s;
-      const v = video.current!;
       v.srcObject = s;
       void v.play();
       const tick = () => {

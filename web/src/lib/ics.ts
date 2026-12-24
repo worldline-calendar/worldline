@@ -16,6 +16,7 @@ const DAY = 86_400_000;
 // app would hang), so only rules that can't run away are expanded — nothing more often than hourly (an hourly one only
 // from close to the window), at most 5,000 occurrences per series and 50,000 events per feed.
 const MAX_PER_SERIES = 5_000;
+const MAX_LENGTH = 5 * 366 * 86_400_000; // the longest one event is taken to be
 export const MAX_FEED_EVENTS = 50_000;
 type RuleOpts = ReturnType<typeof RRule.parseString>;
 function tame(o: RuleOpts, dtstart: number, from: number): boolean {
@@ -24,12 +25,47 @@ function tame(o: RuleOpts, dtstart: number, from: number): boolean {
   if (o.freq === RRule.HOURLY && from - dtstart > 400 * DAY) return false;
   return n(o.byhour) * n(o.byminute) * n(o.bysecond) <= 24 && (o.interval ?? 1) >= 1 && (o.interval ?? 1) <= 10_000;
 }
-const upTo = (_: Date, i: number) => i < MAX_PER_SERIES;
+/**
+ * A rule's dates between `a` and `b` (on the floating clock). The library only stops at a date past `b` — a rule that
+ * never matches ("every day in February on the 30th") is stepped through to the year 9999, seconds per event, and a
+ * feed with a hundred of them froze the app at every refresh. So the steps are counted: once the rule has stepped
+ * past `b` it's over. (Each step moves on by at least one interval of its frequency; the library reads `interval`
+ * twice a step, which is where the count is taken.)
+ */
+const STOP = new Error('past the window');
+const SHORTEST = [365, 28, 7, 1, 1 / 24]; // days in a year, month, week, day, hour — at least (RRule.YEARLY = 0 … HOURLY = 4)
+function between(opts: RuleOpts, dtstart: number, a: number, b: number): Date[] {
+  const rule = new RRule({ ...opts, dtstart: new Date(dtstart) });
+  const interval = rule.options.interval;
+  const step = (SHORTEST[rule.options.freq] ?? 1 / 24) * DAY * Math.max(1, interval);
+  let reads = 3 * Math.max(0, Math.ceil((b - dtstart) / step)) + 64;
+  Object.defineProperty(rule.options, 'interval', {
+    configurable: true,
+    enumerable: true,
+    get: () => {
+      if (--reads < 0) throw STOP;
+      return interval;
+    },
+  });
+  const out: Date[] = [];
+  try {
+    rule.between(new Date(a), new Date(b), true, (d) => out.length < MAX_PER_SERIES && out.push(d) > 0);
+  } catch (e) {
+    if (e !== STOP) throw e;
+  }
+  return out;
+}
 
 export interface IcsCalendar {
   name?: string; // X-WR-CALNAME
   color?: string; // X-APPLE-CALENDAR-COLOR (when present)
   events: CalEvent[]; // in local time (all-day ones at local midnights), read for the window
+  /** Each repeating series read, by the part its occurrences' ids share: its rule as the file writes it and the zone
+   *  its times are on. (For Drop, which offers a series as one event with a rule — it used to find the rule again
+   *  with a pattern of its own and match it by title: a wrapped or missing title, or two series of one name, lost it.) */
+  series?: Map<string, { rule: string; zone?: string }>;
+  /** The occurrences the file itself changes (RECURRENCE-ID): not where the series' rule puts them. */
+  changed?: Set<CalEvent>;
 }
 
 interface Prop {
@@ -64,7 +100,8 @@ function props(text: string): Prop[] {
   });
 }
 
-const unescape = (v: string) => v.replace(/\\[nN]/g, '\n').replace(/\\([,;\\])/g, '$1').trim();
+// (in one pass: "\\\\n" is a backslash and an n, not a line break)
+const unescape = (v: string) => v.replace(/\\([nN,;\\])/g, (_, c: string) => (c === 'n' || c === 'N' ? '\n' : c)).trim();
 
 // Outlook and Exchange name zones the Windows way; the commonest, mapped to IANA names.
 const WINDOWS: Record<string, string> = {
@@ -130,7 +167,7 @@ function zonesFromVtimezones(all: Prop[], from: number, to: number): Map<string,
           try {
             const o = RRule.parseString(rule.replace(/^RRULE:/i, ''));
             if (!tame(o, start, lo)) throw new Error('not expanded');
-            walls = new RRule({ ...o, dtstart: new Date(start) }).between(new Date(lo), new Date(hi), true, upTo).map((x) => x.getTime());
+            walls = between(o, start, lo, hi).map((x) => x.getTime());
             if (start < lo) walls.unshift(start); // (when it began, for zones that have since stopped changing)
           } catch { /* keep DTSTART alone */ }
         }
@@ -257,6 +294,8 @@ export function parseIcs(text: string, calendarId: string, from: number, to: num
     const dur = get(v, 'DURATION');
     // length: from DTEND − DTSTART of the series (so moved occurrences keep it), else DURATION, else a day / zero
     let len = s0 && e0 ? instant(e0) - instant(s0) : dur ? duration(dur.value.trim()) ?? 0 : start.allDay ? DAY : 0;
+    if (!Number.isFinite(len)) len = start.allDay ? DAY : 0;
+    len = Math.min(len, MAX_LENGTH); // (a file's "ends in the year 9999" would sit on every day drawn)
     if (start.allDay) len = Math.max(DAY, Math.round(len / DAY) * DAY);
     const t = instant(start);
     const uid = get(v, 'UID')?.value ?? '';
@@ -281,6 +320,21 @@ export function parseIcs(text: string, calendarId: string, from: number, to: num
     const uid = get(v, 'UID')?.value ?? '';
     const rule = get(v, 'RRULE')?.value;
     const mine = overrides.get(uid);
+    if (!rule && get(v, 'RDATE')) {
+      // no rule, only listed dates: the start and each of them (they used to be dropped, all but the first)
+      const skipped = new Set(whens(v.filter((p) => p.name === 'EXDATE'), defaultTz).map(keyOf));
+      const seen = new Set<string>();
+      for (const w of [start, ...whens(v.filter((p) => p.name === 'RDATE'), defaultTz)].slice(0, MAX_PER_SERIES)) {
+        const k = keyOf(w);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const over = mine?.get(k)?.v;
+        if (!over && skipped.has(k)) continue;
+        const e = over ? make(over, when(get(over, 'DTSTART'), defaultTz) ?? w, k) : make(v, w, k);
+        if (e && inWindow(e)) cal.events.push(e);
+      }
+      continue;
+    }
     if (!rule) {
       const e = make(v, start, keyOf(start));
       if (e && inWindow(e)) cal.events.push(e);
@@ -301,6 +355,7 @@ export function parseIcs(text: string, calendarId: string, from: number, to: num
       continue;
     }
     if (!tame(opts, floating(start), floating(toWall(from)))) continue;
+    (cal.series ??= new Map()).set(`${calendarId}~${hash(uid + (get(v, 'SUMMARY')?.value ?? ''))}`, { rule: rule.replace(/^RRULE:/i, '').trim(), ...(zone ? { zone } : {}) });
     if (opts.until) {
       // UNTIL is an instant (…Z), a date or a wall-clock time; bring it onto the same floating clock (inclusive).
       // A date means through the end of that day, for a timed series too. An instant ending an all-day series
@@ -316,24 +371,32 @@ export function parseIcs(text: string, calendarId: string, from: number, to: num
     let dates: Date[];
     const a = floating(toWall(from)) - 2 * DAY, b = floating(toWall(to)) + 2 * DAY;
     try {
-      dates = new RRule({ ...opts, dtstart: new Date(floating(start)) }).between(new Date(a), new Date(b), true, upTo);
+      dates = between(opts, floating(start), a, b);
     } catch {
       continue;
     }
-    const skip = new Set(whens(v.filter((p) => p.name === 'EXDATE'), defaultTz).map(keyOf));
+    const exdates = whens(v.filter((p) => p.name === 'EXDATE'), defaultTz);
+    const skip = new Set(exdates.map(keyOf));
+    // (a skipped day written as a date — some writers do, for a timed series too — is that day on the series' clock)
+    const dayKey = (w: When) => `${w.y}-${w.m}-${w.d}`;
+    const skipDays = start.allDay ? null : new Set(exdates.filter((w) => w.allDay).map(dayKey));
     const extra = whens(v.filter((p) => p.name === 'RDATE'), defaultTz);
     const occ: When[] = dates.map((d) => ({
       allDay: start.allDay, y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), minutes: d.getUTCHours() * 60 + d.getUTCMinutes(), tz: start.tz,
     }));
     const used = new Set<string>();
+    const had = new Set<string>(); // (an RDATE the rule gives too is that occurrence, not a second one)
     for (const w of [...occ, ...extra]) {
       const k = keyOf(w);
+      if (had.has(k)) continue;
+      had.add(k);
       // an override replaces its occurrence even when that's also listed as skipped (some writers do both)
       const over = mine?.get(k)?.v;
       if (over) used.add(k);
-      else if (skip.has(k)) continue;
+      else if (skip.has(k) || skipDays?.has(dayKey(w))) continue;
       const e = over ? make(over, when(get(over, 'DTSTART'), defaultTz) ?? w, k) : make(v, w, k);
       if (e && inWindow(e)) cal.events.push(e);
+      if (e && over) (cal.changed ??= new Set()).add(e);
     }
     // an occurrence moved into the window from outside the stretch expanded (last year's meeting moved to this week)
     for (const [k, o] of mine ?? []) {
@@ -341,10 +404,11 @@ export function parseIcs(text: string, calendarId: string, from: number, to: num
       const s = when(get(o.v, 'DTSTART'), defaultTz);
       const e = s && make(o.v, s, k);
       if (e && inWindow(e)) cal.events.push(e);
+      if (e) (cal.changed ??= new Set()).add(e);
     }
   }
   // overrides whose series wasn't in the file: show them on their own
-  const seriesUids = new Set(vevents.filter((v) => get(v, 'RRULE')).map((v) => get(v, 'UID')?.value ?? ''));
+  const seriesUids = new Set(vevents.filter((v) => !get(v, 'RECURRENCE-ID') && (get(v, 'RRULE') || get(v, 'RDATE'))).map((v) => get(v, 'UID')?.value ?? ''));
   for (const [uid, m] of overrides) {
     if (seriesUids.has(uid)) continue;
     for (const [k, { v }] of m) {
@@ -354,6 +418,14 @@ export function parseIcs(text: string, calendarId: string, from: number, to: num
     }
   }
   if (cal.events.length > MAX_FEED_EVENTS) cal.events.length = MAX_FEED_EVENTS;
+  // Two events of a file with one UID, title and start (some writers repeat an event) would share an id — and one id
+  // is one event everywhere else in the app: the later ones are numbered.
+  const ids = new Map<string, number>();
+  for (const e of cal.events) {
+    const n = ids.get(e.id) ?? 0;
+    ids.set(e.id, n + 1);
+    if (n) e.id = `${e.id}~${n + 1}`;
+  }
   return cal;
 }
 

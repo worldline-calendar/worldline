@@ -216,10 +216,10 @@
   ]
  },
  {
-  "input": "mtg w/ Bart 2",
+  "input": "mtg w/ Theo 2",
   "cat": "simple-time",
   "kind": "event",
-  "title": "Mtg w/ Bart",
+  "title": "Mtg w/ Theo",
   "start": "2026-11-23 14:00",
   "end": "2026-11-23 15:00",
   "repeat": null,
@@ -3599,10 +3599,10 @@
   "cal": null
  },
  {
-  "input": "email Bart about the draft",
+  "input": "email Theo about the draft",
   "cat": "task",
   "kind": "task",
-  "title": "Email Bart about the draft",
+  "title": "Email Theo about the draft",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4047,10 +4047,10 @@
   "cal": null
  },
  {
-  "input": "Ask Norm about line locking fig",
+  "input": "Ask Walt about line fitting fig",
   "cat": "task",
   "kind": "task",
-  "title": "Ask Norm about line locking fig",
+  "title": "Ask Walt about line fitting fig",
   "start": null,
   "end": null,
   "repeat": null,
@@ -4500,7 +4500,7 @@
   "cal": null
  },
  {
-  "input": "mtg @ CITA lounge 2pm",
+  "input": "mtg @ CTAP lounge 2pm",
   "cat": "location",
   "kind": "event",
   "title": "Mtg",
@@ -4508,7 +4508,7 @@
   "end": "2026-11-23 15:00",
   "repeat": null,
   "zone": null,
-  "loc": "CITA lounge",
+  "loc": "CTAP lounge",
   "cal": null
  },
  {
@@ -5234,10 +5234,10 @@
   ]
  },
  {
-  "input": "call Bart in the evening",
+  "input": "call Theo in the evening",
   "cat": "ambiguous",
   "kind": "event",
-  "title": "Call Bart",
+  "title": "Call Theo",
   "start": "2026-11-23 18:00",
   "end": "2026-11-23 19:00",
   "repeat": null,

@@ -11,7 +11,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 (`--host` also shows it to a phone on the same Wi-Fi). In a browser the data is kept in the
+Open http://localhost:5173 (this Mac only: a dev server open to the network lets others on the Wi-Fi reach it. To try the app on a phone, `npm run build:web`, then `npm run preview:web`). In a browser the data is kept in the
 browser's storage (IndexedDB) instead of the database, and a development copy starts with demo data (an example
 researcher's week, `src/data/mock.ts`); Settings → Data & Backups → **Load the demo data** brings it back. The guest
 page for scheduling links is at http://localhost:5173/book.html. A browser can't read other sites' calendar links, so

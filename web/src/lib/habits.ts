@@ -42,8 +42,9 @@ export const dateOfDay = (day: number) => {
   const { y, m, d } = fromEpochDay(day);
   return new Date(y, m, d);
 };
-/** Monday of the week containing `day`. */
-export const weekStart = (day: number) => day - ((day + 3) % 7); // epoch day 0 (1 Jan 1970) was a Thursday
+/** The first day of the week containing `day`: Monday, or Sunday with Settings → General → "Week starts on" Sunday —
+ *  the same week the calendar and the tasks' "this week" use (habits alone always counted Monday to Sunday). */
+export const weekStart = (day: number) => day - ((day + 4 - prefs.weekStartsOn + 7) % 7); // epoch day 0 (1 Jan 1970) was a Thursday
 
 /** A count habit measured in time ("min", "minutes", "h", "hours") — its calendar blocks can count by length. */
 export const timeUnit = (unit?: string): 60 | 1 | null => {
@@ -79,9 +80,9 @@ export function amountOn(h: Habit, log: HabitLog, auto: Credit, day: number) {
   return h.kind === 'avoid' ? 0 : auto.get(day) ?? 0;
 }
 /** Is the goal met by this much? (avoid: staying at or under the limit) */
-const meets = (h: Habit, done: number, goal = h.goal) => (h.kind === 'avoid' ? done <= goal : done >= goal);
+export const meets = (h: Habit, done: number, goal = h.goal) => (h.kind === 'avoid' ? done <= goal : done >= goal);
 
-/** Progress in the period containing `day` (this day, or Mon–Sun), as { done, goal }. */
+/** Progress in the period containing `day` (this day, or its week), as { done, goal }. */
 export function periodProgress(h: Habit, log: HabitLog, auto: Credit, day: number) {
   if (h.period === 'day') return { done: amountOn(h, log, auto, day), goal: h.goal };
   const w = weekStart(day);
@@ -171,8 +172,8 @@ export function bestStreak(h: Habit, log: HabitLog, auto: Credit, today: number)
 
 /** One tap in the sidebar: mark today done, or clear it if it already is. */
 export function tapAmount(h: Habit, log: HabitLog, auto: Credit, today: number) {
-  const now = log[h.id]?.[today] ?? 0;
-  if (h.kind === 'check' || h.kind === 'avoid') return now > 0 ? 0 : 1; // avoid: a tap logs a slip
+  // (what the day shows — a tick from the calendar too: tapping it unticks, it doesn't tick it again)
+  if (h.kind === 'check' || h.kind === 'avoid') return amountOn(h, log, auto, today) > 0 ? 0 : 1; // avoid: a tap logs a slip
   const perDay = h.period === 'day' ? h.goal : Math.ceil(h.goal / 7);
   return amountOn(h, log, auto, today) >= perDay ? 0 : perDay;
 }
@@ -185,7 +186,7 @@ export function dayValue(h: Habit, log: HabitLog, auto: Credit, day: number) {
   return Math.min(1, amountOn(h, log, auto, day) / perDay);
 }
 
-/** The last `weeks` weeks, Monday-first columns ending with this week (null = future, or before the habit began). */
+/** The last `weeks` weeks, columns from the week's first day, ending with this week (null = future, or before the habit began). */
 export function yearGrid(h: Habit, log: HabitLog, auto: Credit, today: number, weeks = 53) {
   const start = weekStart(today) - (weeks - 1) * 7;
   const first = firstDay(h, log, auto);
@@ -197,7 +198,7 @@ export function yearGrid(h: Habit, log: HabitLog, auto: Credit, today: number, w
   );
 }
 
-/** One calendar year as Monday-first week columns: each cell is its day number, or null outside the year. */
+/** One calendar year as week columns (from the week's first day): each cell is its day number, or null outside the year. */
 export function yearWeeks(year: number) {
   const jan1 = epochDay(year, 0, 1);
   const end = epochDay(year + 1, 0, 1);
@@ -215,7 +216,9 @@ export function totals(h: Habit, log: HabitLog, auto: Credit, bucket: Bucket, to
     return bucket === 'month' ? epochDay(y, m, 1) : epochDay(y, 0, 1);
   };
   const out: { start: number; value: number }[] = [];
-  for (let d = keyOf(firstDay(h, log, auto)); d <= today; d++) {
+  // (from the habit's first day, not the start of its week / month / year: an "avoid" habit made yesterday showed
+  // 350 clean days this year — every day before it existed counted as clean)
+  for (let d = Math.min(firstDay(h, log, auto), today); d <= today; d++) {
     const k = keyOf(d);
     if (!out.length || out[out.length - 1].start !== k) out.push({ start: k, value: 0 });
     out[out.length - 1].value += unitOf(h, log, auto, d);
@@ -233,7 +236,7 @@ export function sumBetween(h: Habit, log: HabitLog, auto: Credit, from: number, 
   return s;
 }
 
-/** For each weekday (Mon…Sun), the share of those days something was done (rest days left out). */
+/** For each day of the week (in the week's own order: Mon…Sun, or Sun…Sat), the share of those days something was done (rest days left out). */
 export function weekdayRates(h: Habit, log: HabitLog, auto: Credit, today: number) {
   const done = Array(7).fill(0), all = Array(7).fill(0);
   for (let d = firstDay(h, log, auto); d <= today; d++) {

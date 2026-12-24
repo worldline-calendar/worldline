@@ -198,7 +198,7 @@ export function suggest(
   // 1d. A weekly habit your calendar can tick, short for the week (counting what's already booked):
   //     from Wednesday on, offer one at your usual time on the first day it's free.
   const today = dayOf(nowMs);
-  const dayIdx = today - weekStart(today); // 0 = Monday
+  const dayIdx = today - weekStart(today); // 0 = the week's first day
   for (const h of opts.habits ?? []) {
     if (h.archived || h.kind !== 'check' || h.period !== 'week' || !h.match?.trim() || dayIdx < 2) continue;
     const q = h.match.trim().toLowerCase();

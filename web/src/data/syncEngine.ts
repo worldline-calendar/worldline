@@ -28,8 +28,8 @@ import type { Event } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
 import { useStore } from './store';
 import { allSaved, flush as flushStore, onDataReplaced, sideStore } from './persist';
-import { SYNC_SCHEMA, docIsEmpty, docSchema, pick, readDoc, writeLocal, type Synced } from '../lib/sync/model';
-import { KIND, SnapshotAssembler, deriveSync, newDeviceKey, newSecret, openMessage, sealSnapshot, sealUpdates } from '../lib/sync/wire';
+import { SYNC_SCHEMA, changed, docIsEmpty, docSchema, mergeDirty, pick, readDoc, writeDirty, writeLocal, type Dirty, type Synced } from '../lib/sync/model';
+import { KIND, SnapshotAssembler, deriveSync, newDeviceKey, newSecret, openMessage, restamp, sealSnapshot, sealUpdates } from '../lib/sync/wire';
 import { RELAYS, loadRelayList, relayTransport, type Transport } from '../lib/relays';
 import { isApp } from '../lib/platform';
 
@@ -56,6 +56,7 @@ export interface SyncConfig {
   joined?: boolean; // this device joined (rather than started) the group: it never starts an empty document
   sent?: string; // (base64 Yjs state vector) everything in the document up to this has reached a relay
   unsent?: boolean; // when the document was last saved, some changes made here hadn't reached a relay yet
+  journal?: boolean; // this device notes what it changes by name (store.ts syncDirty): the next launch sends only that
 }
 
 const b64 = (b: Uint8Array) => {
@@ -149,8 +150,14 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
 
   // ---- what this device changes → the document
   const unsubStore = useStore.subscribe((s) => {
-    if (stopped || paused) return;
+    if (stopped) return;
     const next = pick(s as unknown as Record<string, unknown>);
+    if (paused) {
+      // (not syncing until the app is updated: what's changed meanwhile is still noted, and goes out after)
+      if (!applying && !(joining && !joinApplied)) note(changed(prev, next));
+      prev = next;
+      return;
+    }
     if (applying || (joining && !joinApplied)) {
       // the change came from the document itself — or this device is joining: its own data is about to be replaced
       // by the group's, and nothing of it goes into the document meanwhile
@@ -158,9 +165,38 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
       return;
     }
     if ((Object.keys(next) as (keyof Synced)[]).every((k) => k === 'settings' ? JSON.stringify(next.settings) === JSON.stringify(prev.settings) : next[k] === prev[k])) return;
-    writeLocal(doc, prev, next, 'local');
+    const was = prev;
     prev = next;
+    writeLocal(doc, was, next, 'local');
+    note(changed(was, next));
   });
+
+  // ---- what this device changed that the saved document doesn't hold yet, by name: kept with the app's own data, so
+  //      the next launch sends exactly that (see writeDirty) and not every difference it finds
+  let noted: Dirty = st().syncDirty ?? {}; // since the last save of the document began
+  let beingSaved: Dirty = {}; // in the save of the document under way
+  let publishedDirty = JSON.stringify(noted);
+  function publishDirty() {
+    const all = mergeDirty(beingSaved, noted);
+    const text = JSON.stringify(all);
+    if (text === publishedDirty) return;
+    publishedDirty = text;
+    st().setSyncDirty(all);
+  }
+  function note(d: Dirty | null) {
+    if (!d) return;
+    noted = mergeDirty(noted, d);
+    publishDirty();
+  }
+  /** Is all of the group's data here? A snapshot is the whole document; without one, everything the relays had stored
+   *  has arrived. And nothing that arrived waits for an update never seen. (Joining is finished only then: a device
+   *  that took an update or two for the group's data would later send its own calendars and settings as edits.) */
+  let gotSnapshot = false, fullSettled = false;
+  const gaps = () => {
+    const s = doc.store as unknown as { pendingStructs: unknown; pendingDs: unknown };
+    return !!(s.pendingStructs || s.pendingDs);
+  };
+  const groupDataHere = () => !docIsEmpty(doc) && !gaps() && (gotSnapshot || fullSettled) && doc.getMap('calendars').size > 0;
 
   // ---- the document → this device (what others sent) and → the relays (what this device changed)
   doc.on('update', (u: Uint8Array, origin: unknown) => {
@@ -211,7 +247,7 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
       }
     }
     set({ lastIn: clock(), state: 'synced' });
-    if (joining && !joinApplied) {
+    if (joining && !joinApplied && groupDataHere()) {
       joinApplied = true;
       void saveDoc(); // at once: until it's saved, a restart has to join again
     }
@@ -229,22 +265,35 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
     clearTimeout(saveTimer);
     if (stopped || paused) return;
     if (applyTimer !== undefined) applyRemote(); // what arrived goes into the app's data first
+    // (what's noted as changed here is in the document being saved: forgotten once that's on disk)
+    beingSaved = noted;
+    noted = {};
+    let ok = false;
+    try {
+      ok = await saveDocNow();
+    } finally {
+      if (!ok) noted = mergeDirty(beingSaved, noted);
+      beingSaved = {};
+      if (!stopped) publishDirty();
+    }
+  }
+  async function saveDocNow(): Promise<boolean> {
     const whole = !savedSV || logSize > LOG_MAX;
     const bytes = whole ? Y.encodeStateAsUpdate(doc) : Y.encodeStateAsUpdate(doc, savedSV);
     const sv = Y.encodeStateVector(doc);
     const joined = joining && joinApplied;
     const sent = { sent: acked && b64(acked), unsent: pendingLocal() };
     await flushStore();
-    if (stopped || paused) return;
+    if (stopped || paused) return false;
     if (!allSaved()) {
       saveTimer = setTimeout(() => void saveDoc(), 5000); // the app's data isn't saving: keep the older document
-      return;
+      return false;
     }
     // what hasn't gone out yet is noted before the document (with those changes in it) is saved: never forgotten
     if (cfg.sent !== sent.sent || !!cfg.unsent !== sent.unsent) {
       Object.assign(cfg, sent);
       await writeConfig(cfg).catch(() => undefined);
-      if (stopped || paused) return;
+      if (stopped || paused) return false;
     }
     let ok: boolean;
     if (whole) {
@@ -264,10 +313,11 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
       joining = false;
       await writeConfig(cfg).catch(() => undefined);
     }
+    return ok;
   }
 
   /** Send what changed here (one send at a time, in order). */
-  const send = () => (sending = sending.then(sendOnce));
+  const send = () => (sending = sending.then(sendOnce, sendOnce)); // (one that threw never stops the ones after it)
   async function sendOnce() {
     if (stopped || paused) return;
     clearTimeout(sendTimer);
@@ -279,7 +329,16 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
         unsent.push(...(await sealUpdates(batch, keys, cfg.device, clock())));
       }
       if (!unsent.length || stopped) return;
-      const todo = unsent;
+      // (one that waited goes out dated now, or devices already caught up would never ask for it — see restamp)
+      const now = clock();
+      const todo = unsent.map((ev) => {
+        if (Math.abs(now - ev.created_at * 1000) < HOUR) return ev;
+        const fresh = restamp(ev, cfg.device, now);
+        const n = tries.get(ev.id);
+        tries.delete(ev.id);
+        if (n) tries.set(fresh.id, n);
+        return fresh;
+      });
       unsent = [];
       set({ state: 'sending' });
       const ok = await Promise.all(todo.map((ev) => t.send(ev).catch(() => false)));
@@ -358,7 +417,11 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
     if (m.kind === 'update') Y.applyUpdate(doc, m.data, 'remote');
     else {
       const whole = await assembler.add(m);
-      if (whole && !stopped && !paused) Y.applyUpdate(doc, whole, 'remote');
+      if (whole && !stopped && !paused) {
+        gotSnapshot = true;
+        Y.applyUpdate(doc, whole, 'remote');
+        if (joining && !joinApplied && applyTimer === undefined) applyTimer = setTimeout(applyRemote, 150); // (a snapshot that added nothing new still completes the join)
+      }
     }
   };
 
@@ -379,13 +442,16 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
       clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         if (stopped || paused) return;
-        const s = doc.store as unknown as { pendingStructs: unknown; pendingDs: unknown };
-        if (!full && (s.pendingStructs || s.pendingDs)) return subscribe(true); // something arrived that depends on an update never seen
-        if (s.pendingStructs || s.pendingDs) return; // (a full catch-up couldn't fill the gap: keep the old catch-up point)
+        if (!full && gaps()) return subscribe(true); // something arrived that depends on an update never seen
+        if (gaps()) return; // (a full catch-up couldn't fill the gap: keep the old catch-up point)
         cfg.seenAt = Math.max(cfg.seenAt ?? 0, startedAt);
         if (full) cfg.fullAt = startedAt;
         fullPending = false;
         void writeConfig(cfg);
+        if (full) {
+          fullSettled = true;
+          if (joining && !joinApplied) applyRemote(); // (no snapshot on the relays: what they had is all there is)
+        }
       }, SETTLE);
     };
     stopSubs = [t.subscribe(full ? base : { ...base, since }, (ev) => void onEvent(ev), settle)];
@@ -436,12 +502,22 @@ export function startEngine(cfg: SyncConfig, transport: Transport, mode: 'resume
     if (docSchema(doc) > SYNC_SCHEMA) return pause();
     if (mode === 'create' || (mode === 'resume' && docIsEmpty(doc))) writeLocal(doc, null, prev, 'local'); // this device's data starts the group
     else if (mode === 'resume') {
-      // anything changed here while sync wasn't running (an edit just before quitting) goes out too
-      writeLocal(doc, readDoc(doc) as Synced, prev, 'local');
+      // what changed here and wasn't in the saved document yet (an edit just before quitting) goes out too: the
+      // changes noted, by name. (Once, for a device whose last run didn't note them yet: every difference found.)
+      if (cfg.journal) writeDirty(doc, noted, prev, 'local');
+      else writeLocal(doc, readDoc(doc) as Synced, prev, 'local');
       // and what changed here but never reached a relay (made offline, then the app closed)
       if (cfg.unsent) outgoing.push(Y.encodeStateAsUpdate(doc, acked));
     }
     // join: nothing of this device's own goes in; it takes the group's data as it arrives
+    if (mode !== 'resume') {
+      noted = {};
+      publishDirty();
+    }
+    if (!cfg.journal) {
+      cfg.journal = true;
+      void writeConfig(cfg);
+    }
     if (stopped) return;
     const since = catchUpFrom(cfg, mode, clock());
     subscribe(since === undefined, since);
@@ -495,7 +571,32 @@ async function run(cfg: SyncConfig, mode: 'resume' | 'create' | 'join') {
   running?.engine.stop();
   running?.transport.close?.();
   const transport = await syncTransport();
+  stopNoting?.(); // (the engine notes from here on: nothing between the two is missed or counted twice)
   running = { engine: startEngine(cfg, transport, mode), transport };
+}
+
+// ---- from launch until the engine runs
+// The engine starts only once the relay list has been fetched (up to 5 s on a bad connection), and the app is usable
+// well before that. What this device changes meanwhile is noted here, by name, exactly as the engine would (and saved
+// with the app's data, so quitting in those seconds loses nothing). Without it a tick or a new event made in the first
+// moments was in nobody's list: never sent, and undone here by the next change from another device — and an event just
+// taken in from the Calendar app, dropped that way, was then deleted from the Calendar app.
+let stopNoting: (() => void) | null = null;
+export function noteUntilRunning(): () => void {
+  stopNoting?.();
+  const st = useStore.getState;
+  let prev = pick(st() as unknown as Record<string, unknown>);
+  const unsub = useStore.subscribe((s) => {
+    const next = pick(s as unknown as Record<string, unknown>);
+    const d = changed(prev, next);
+    prev = next;
+    if (d) st().setSyncDirty(mergeDirty(st().syncDirty ?? {}, d));
+  });
+  const stop = () => {
+    unsub();
+    if (stopNoting === stop) stopNoting = null;
+  };
+  return (stopNoting = stop);
 }
 
 /** Development talks to the public relays only when asked to (localStorage `wl-dev-network` = `1`): a dev server
@@ -511,10 +612,16 @@ const devNetworkOff = () => {
 
 /** At launch: carry on if this device is set up to sync. */
 export async function resumeSync() {
-  await replacing;
   if (devNetworkOff()) return;
+  // (before anything is awaited: the app's data is loaded by now, so its load-time repairs aren't counted)
+  const before = useStore.getState().syncDirty;
+  const stop = noteUntilRunning();
+  await replacing;
   const cfg = await readConfig();
-  if (cfg) await run(cfg, 'resume');
+  if (cfg) return run(cfg, 'resume');
+  // this device doesn't sync: nothing to keep a list for
+  stop();
+  if (useStore.getState().syncDirty !== before) useStore.getState().setSyncDirty(before);
 }
 
 // This device's data replaced wholesale (data/persist.ts) would read as this device deleting or rolling back
@@ -526,6 +633,7 @@ onDataReplaced((reloading) =>
   (replacing = (async () => {
     const r = running;
     running = null;
+    stopNoting?.(); // (the replacement isn't this device's edits)
     r?.engine.stop(); // (first, before anything is awaited: the replacement must not reach the document)
     r?.transport.close?.();
     const cfg = await readConfig();

@@ -131,6 +131,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return; // (choosing a character in an input method: its Enter and Escape aren't the app's)
       const st = useStore.getState();
       const mod = e.metaKey || e.ctrlKey;
       if (e.key === 'Escape') {
@@ -172,7 +173,7 @@ export default function App() {
         h: () => st.setPage(st.page === 'habits' ? 'calendar' : 'habits'),
         p: () => st.setPage(st.page === 'projects' ? 'calendar' : 'projects'),
         n: () => st.setQuickAdd(true),
-        '/': () => st.setSearch(true),
+        '/': () => st.page === 'calendar' && st.setSearch(true), // (Projects has its own "/" — the block menu)
         ArrowLeft: () => st.step(-1),
         ArrowRight: () => st.step(1),
         // (only what's open on the calendar in front of you)

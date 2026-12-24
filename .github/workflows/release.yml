@@ -82,7 +82,8 @@ jobs:
           args: --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":true},"build":{"beforeBuildCommand":""}}'
 
       # One download name that never changes, so …/releases/latest/download/Worldline.dmg always gets the newest. The
-      # release keeps four files: Worldline.dmg, the signed update (Worldline_universal.app.tar.gz + .sig), latest.json.
+      # release keeps five files: Worldline.dmg and its SHA-256 (checked by scripts/install.sh before it copies the app),
+      # the signed update (Worldline_universal.app.tar.gz + .sig), latest.json.
       - name: Name the disk image Worldline.dmg
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -90,7 +91,8 @@ jobs:
         run: |
           dmg=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
           cp "$dmg" "$RUNNER_TEMP/Worldline.dmg"
-          gh release upload "$TAG" "$RUNNER_TEMP/Worldline.dmg" --clobber
+          (cd "$RUNNER_TEMP" && shasum -a 256 Worldline.dmg > Worldline.dmg.sha256)
+          gh release upload "$TAG" "$RUNNER_TEMP/Worldline.dmg" "$RUNNER_TEMP/Worldline.dmg.sha256" --clobber
           gh release delete-asset "$TAG" "$(basename "$dmg")" -y
 
       # the on-device reader (src-tauri/reader) needs the macOS 26 SDK; without it the app reads with its rules alone

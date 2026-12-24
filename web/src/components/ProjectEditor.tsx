@@ -18,7 +18,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import { Markdown } from '@tiptap/markdown';
-import { looksLikeMarkdown, normalizeTodos, protectDollars, restoreDollars, type DocNode } from '../lib/projects';
+import { WHO, looksLikeMarkdown, normalizeTodos, protectDollars, restoreDollars, type DocNode } from '../lib/projects';
 import { cls } from '../lib/format';
 import { LANGUAGES, ProjectCode, looksLikeCode } from './CodeBlock';
 
@@ -45,7 +45,7 @@ const Marks = Extension.create({
       doc.descendants((node, pos, parent) => {
         if (node.type.name === 'codeBlock') return false; // (code: "@decorator" isn't a person)
         if (node.isText && node.text && !node.marks.some((m) => m.type.name === 'code')) {
-          for (const m of node.text.matchAll(/@\w+/g)) out.push(Decoration.inline(pos + m.index!, pos + m.index! + m[0].length, { class: 'pj-who' }));
+          for (const m of node.text.matchAll(WHO)) out.push(Decoration.inline(pos + m.index!, pos + m.index! + m[0].length, { class: 'pj-who' }));
         }
         if (node.type.name === 'paragraph' && parent?.type.name !== 'taskItem') {
           const m = node.textContent.match(MARK);
